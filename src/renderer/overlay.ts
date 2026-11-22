@@ -18,9 +18,13 @@ function mustEl(id: string): HTMLElement {
 }
 
 const canvas = mustEl('overlay') as HTMLCanvasElement;
+const hideAllBtn = mustEl('hide-all');
 
 const view = attach(canvas, {
   note: mustEl('stage-note'),
+  onHidden: function (hiddenNow: boolean) {
+    hideAllBtn.textContent = hiddenNow ? 'Show pets' : 'Hide all pets';
+  },
   homeFor: function (msg) {
     const state = loadState();
     if (!state || !state.home) return null;
@@ -78,6 +82,11 @@ function connect(): void {
     setTimeout(connect, 1000);
   };
 }
+
+// Same as the room page: hides every pet on this screen only.
+hideAllBtn.addEventListener('click', function () {
+  view.setHidden(!view.isHidden());
+});
 
 const fillBtn = mustEl('fill-screen');
 fillBtn.addEventListener('click', function () {

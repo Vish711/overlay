@@ -13,7 +13,7 @@ npm install
 npm start
 ```
 
-Open [http://localhost:55555](http://localhost:55555).
+Open [http://localhost:55556](http://localhost:55556).
 
 1. Type your name and a room id (or leave the room blank and the server will make one).
 2. Press **Join room**.

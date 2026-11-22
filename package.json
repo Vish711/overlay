@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc",
     "start": "tsc && node dist/src/main/index.js",
-    "test": "tsc && node --test dist/tests"
+    "test": "tsc && node --test \"dist/tests/*.test.js\""
   },
   "dependencies": {
     "ws": "^8.18.0"

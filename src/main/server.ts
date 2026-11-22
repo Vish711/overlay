@@ -23,7 +23,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../shared/actions.js';
 import type { PetNote, RoomMessage } from '../shared/types.js';
 
-export const DEFAULT_PORT = 55555;
+export const DEFAULT_PORT = 55556;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..', '..', '..');

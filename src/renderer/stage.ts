@@ -21,12 +21,19 @@ export interface StageOptions {
   onCycle?: (pet: Pet) => void;
   onHome?: (pet: Pet) => void;
   onRemove?: (pet: Pet) => void;
+  onHidden?: (hidden: boolean) => void;
 }
 
 export interface StageView {
   session: { roomId: string | null; pets: Pet[] };
   apply: (msg: RoomMessage) => void;
+  setHidden: (hidden: boolean) => void;
+  isHidden: () => boolean;
 }
+
+// Press H to hide or show every pet on this screen. Typing in a box
+// (like the line under your pet) does not trigger it.
+const HIDE_KEY = 'h';
 
 interface Press {
   pet: Pet;
@@ -50,6 +57,9 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
   let dragPet: Pet | null = null;
   let press: Press | null = null;
   let noteText = '';
+  // Hidden pets are not drawn and take no clicks. They keep walking, so
+  // they come back where they would have been.
+  let hidden = false;
 
   function resize(): void {
     const rect = canvas.getBoundingClientRect();
@@ -87,6 +97,7 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
   }
 
   function petAt(x: number, y: number): Pet | null {
+    if (hidden) return null;
     for (let i = session.pets.length - 1; i >= 0; i--) {
       const pet = session.pets[i];
       const sprite = {
@@ -143,18 +154,39 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     dragPet.y = point.y - dragPet.dragOffsetY;
   });
 
+  function endDrag(): void {
+    if (!dragPet) return;
+    dragPet.homeX = dragPet.x;
+    dragPet.homeY = dragPet.y;
+    dragPet.state = 'wander';
+    dragPet.stateUntil = 0;
+    dragPet.dragging = false;
+    if (opts.onHome) opts.onHome(dragPet);
+    dragPet = null;
+  }
+
   window.addEventListener('mouseup', function () {
     if (press && !press.moved && opts.onCycle) opts.onCycle(press.pet);
-    if (dragPet) {
-      dragPet.homeX = dragPet.x;
-      dragPet.homeY = dragPet.y;
-      dragPet.state = 'wander';
-      dragPet.stateUntil = 0;
-      dragPet.dragging = false;
-      if (opts.onHome) opts.onHome(dragPet);
-      dragPet = null;
-    }
+    endDrag();
     press = null;
+  });
+
+  function setHidden(value: boolean): void {
+    if (hidden === value) return;
+    hidden = value;
+    if (hidden) {
+      endDrag();
+      press = null;
+    }
+    if (opts.onHidden) opts.onHidden(hidden);
+  }
+
+  window.addEventListener('keydown', function (event) {
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key.toLowerCase() !== HIDE_KEY) return;
+    const el = event.target instanceof Element ? event.target : null;
+    if (el && el.closest('input, textarea, select, [contenteditable="true"]')) return;
+    setHidden(!hidden);
   });
 
   window.addEventListener('contextmenu', function (event) {
@@ -251,6 +283,13 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
   function drawFrame(nowMs: number): void {
     const now = Date.now();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (hidden) {
+      // Nothing is drawn, so no pet or bubble shows. An empty list also
+      // hides the room page's line box.
+      setNote('Pets are hidden. Press H to show them.');
+      if (opts.onFrame) opts.onFrame([]);
+      return;
+    }
     for (let i = 0; i < session.pets.length; i++) {
       const pet = session.pets[i];
       const bounce = talkBounce(pet, now);
@@ -307,6 +346,8 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     session: session,
     apply: function (msg: RoomMessage) {
       applyMessage(session, msg, env());
-    }
+    },
+    setHidden: setHidden,
+    isHidden: function () { return hidden; }
   };
 }

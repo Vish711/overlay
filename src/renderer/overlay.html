@@ -32,7 +32,7 @@
       text-align: center;
       pointer-events: none;
     }
-    a.back, button.cover {
+    a.back, button.cover, button.hide-all {
       position: fixed;
       z-index: 2;
       top: 10px;
@@ -44,12 +44,14 @@
     }
     a.back { right: 12px; }
     button.cover { left: 12px; }
+    button.hide-all { left: 50%; transform: translateX(-50%); }
   </style>
 </head>
 <body>
   <canvas id="overlay"></canvas>
   <div id="stage-note" class="stage-note"></div>
   <button id="fill-screen" class="cover" type="button">Cover the screen</button>
+  <button id="hide-all" class="hide-all" type="button">Hide all pets</button>
   <a class="back" href="/">Back to the room</a>
   <script type="module" src="/js/overlay.js"></script>
 </body>

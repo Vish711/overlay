@@ -30,6 +30,7 @@ const chatLog = mustEl('chat-log');
 const statusDot = mustEl('status-dot');
 const statusText = mustEl('status');
 const clearBtn = mustEl('clear-pets');
+const hideAllBtn = mustEl('hide-all');
 const fillBtn = mustEl('fill-screen');
 const petList = mustEl('pet-list');
 const composer = mustEl('composer') as HTMLFormElement;
@@ -58,6 +59,9 @@ const stage = attach(stageCanvas, {
   homeFor: function (msg) {
     if (msg.userId !== myId) return null;
     return loadHome();
+  },
+  onHidden: function (hiddenNow) {
+    hideAllBtn.textContent = hiddenNow ? 'Show pets' : 'Hide all pets';
   },
   hold: function (pet) {
     // Typing holds your pet still, unless a line just told it to move or dance.
@@ -474,6 +478,12 @@ clearBtn.addEventListener('click', function () {
   if (!requireRoom()) return;
   sendJson({ type: 'remove', all: true });
   showNote('Your pet is hidden.');
+});
+
+// Hide every pet on this screen only. Nothing is sent to the room, so
+// friends still see their pets. Press again (or H) to bring them back.
+hideAllBtn.addEventListener('click', function () {
+  stage.setHidden(!stage.isHidden());
 });
 
 fillBtn.addEventListener('click', function () {
