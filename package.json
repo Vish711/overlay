@@ -3,11 +3,12 @@
   "version": "1.0.0",
   "description": "Real-time pet rooms in the browser. Two people share a room id and pets walk on the page.",
   "type": "module",
-  "main": "dist/src/main/index.js",
+  "main": "dist/electron/main.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.preload.json && mv dist-electron/preload.js dist/electron/preload.cjs",
     "start": "tsc && node dist/src/main/index.js",
-    "test": "tsc && node --test \"dist/tests/*.test.js\""
+    "test": "tsc && node --test \"dist/tests/*.test.js\"",
+    "electron:start": "npm run build && electron ."
   },
   "dependencies": {
     "ws": "^8.18.0"
@@ -15,6 +16,8 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/ws": "^8.18.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.8.0"
   }
 }
