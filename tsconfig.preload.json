@@ -3,12 +3,12 @@
     "target": "ES2022",
     "module": "CommonJS",
     "moduleResolution": "node",
-    "outDir": "dist-electron",
+    "outDir": "dist/electron",
     "rootDir": "electron",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "types": ["electron", "node"]
   },
-  "files": ["electron/preload.ts"]
+  "files": ["electron/preload.cts"]
 }

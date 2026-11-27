@@ -602,9 +602,22 @@ function sendFile(res: http.ServerResponse, filePath: string): void {
   });
 }
 
-export function start(port: number, onReady?: (app: OverlayApp) => void): OverlayApp {
+// onError lets a caller (the desktop app) report a failed start its own
+// way. Without it, a busy port prints a message and exits, as before.
+export function start(
+  port: number,
+  onReady?: (app: OverlayApp) => void,
+  onError?: (err: NodeJS.ErrnoException) => void
+): OverlayApp {
   const appServer = createOverlayServer();
+  // ws passes the HTTP server's errors on to the WebSocket server, and
+  // throws if nothing listens there. The handler below deals with them.
+  appServer.wss.on('error', function () {});
   appServer.server.on('error', function (err: NodeJS.ErrnoException) {
+    if (onError) {
+      onError(err);
+      return;
+    }
     if (err.code === 'EADDRINUSE') {
       console.error('Port ' + port + ' is already in use. Close the other server, then start again.');
       process.exit(1);

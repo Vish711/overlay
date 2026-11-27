@@ -4,8 +4,11 @@
   "description": "Real-time pet rooms in the browser. Two people share a room id and pets walk on the page.",
   "type": "module",
   "main": "dist/electron/main.js",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
-    "build": "tsc && tsc -p tsconfig.preload.json && mv dist-electron/preload.js dist/electron/preload.cjs",
+    "build": "tsc && tsc -p tsconfig.preload.json",
     "start": "tsc && node dist/src/main/index.js",
     "test": "tsc && node --test \"dist/tests/*.test.js\"",
     "electron:start": "npm run build && electron ."
