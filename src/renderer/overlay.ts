@@ -17,6 +17,11 @@ function mustEl(id: string): HTMLElement {
   return el;
 }
 
+// In the desktop app, add the "desktop" class to <html>.
+if (window.overlayApp) {
+  document.documentElement.classList.add('desktop');
+}
+
 const canvas = mustEl('overlay') as HTMLCanvasElement;
 const hideAllBtn = mustEl('hide-all');
 
@@ -42,6 +47,27 @@ const view = attach(canvas, {
     socket.send(JSON.stringify({ type: 'remove', id: pet.id }));
   }
 });
+
+// Desktop app: the window lets clicks through to the apps underneath,
+// except while the pointer is on a pet (or dragging one). Main still
+// sends mousemove while clicks pass through, so we can tell.
+const desktop = window.overlayApp;
+if (desktop) {
+  const control = desktop;
+  let holding = false;
+
+  const check = function (event: MouseEvent): void {
+    const holds = view.holdsPointer(event);
+    if (holds === holding) return;
+    holding = holds;
+    control.setClickThrough(!holds);
+  };
+
+  window.addEventListener('mousemove', check);
+  // The stage's own mouseup listener runs first and ends the drag, so
+  // this sees the pointer as it is after the drop.
+  window.addEventListener('mouseup', check);
+}
 
 function moveSavedPet(userId: string, x: number, y: number): void {
   const pets = view.session.pets;

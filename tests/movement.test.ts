@@ -93,6 +93,16 @@ test('a pet with a home walks back to it', function () {
   assert.ok(pet.x > 120, 'pet walked home, x=' + pet.x);
 });
 
+test('a home saved on a bigger screen is pulled onto this one', function () {
+  // Dropped near the right edge of a 3440px monitor, then opened in a
+  // 520x900 window.
+  const pet = blankPet({ id: 'p', shape: 'cat', x: 100, y: 100, homeX: 3300, homeY: 1300 });
+  const bounds = { width: 520, height: 900 };
+  stepPets([pet], bounds, 1 / 60, 1000, function () { return 0.5; });
+  assert.equal(pet.homeX, bounds.width - pet.width);
+  assert.equal(pet.homeY, bounds.height - pet.height);
+});
+
 test('a pet near the spot you dropped it keeps walking', function () {
   const pet = blankPet({
     id: 'p',

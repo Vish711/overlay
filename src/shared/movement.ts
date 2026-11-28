@@ -264,6 +264,13 @@ function clampPet(pet: Pet, bounds: { width: number; height: number }): void {
     if (pet.vy > 0) reflect(pet, pet.vx, -pet.vy);
   }
 
+  // The saved home is in pixels and is shared between windows of
+  // different sizes (the room window, the full-screen overlay, another
+  // monitor). A home past the edge would pin the pet against that edge,
+  // so pull it in to the nearest spot the pet can reach.
+  if (pet.homeX != null) pet.homeX = Math.min(Math.max(pet.homeX, 0), maxX);
+  if (pet.homeY != null) pet.homeY = Math.min(Math.max(pet.homeY, 0), maxY);
+
   const speed = Math.hypot(pet.vx, pet.vy);
   if (speed > MAX_SPEED) {
     pet.vx = pet.vx / speed * MAX_SPEED;

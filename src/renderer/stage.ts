@@ -29,6 +29,7 @@ export interface StageView {
   apply: (msg: RoomMessage) => void;
   setHidden: (hidden: boolean) => void;
   isHidden: () => boolean;
+  holdsPointer: (event: MouseEvent) => boolean;
 }
 
 // Press H to hide or show every pet on this screen. Typing in a box
@@ -348,6 +349,13 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       applyMessage(session, msg, env());
     },
     setHidden: setHidden,
-    isHidden: function () { return hidden; }
+    isHidden: function () { return hidden; },
+    holdsPointer: function (event: MouseEvent): boolean {
+      // While a press or drag is in progress, always return true.
+      if (press || dragPet) return true;
+      if (hidden) return false;
+      const point = localPoint(event);
+      return petAt(point.x, point.y) !== null;
+    }
   };
 }
