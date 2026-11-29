@@ -11,7 +11,8 @@
     "build": "tsc && tsc -p tsconfig.preload.json",
     "start": "tsc && node dist/src/main/index.js",
     "test": "tsc && node --test \"dist/tests/*.test.js\"",
-    "electron:start": "npm run build && electron ."
+    "electron:start": "npm run build && electron .",
+    "icons": "npm run build && node scripts/make-icons.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

@@ -281,6 +281,33 @@ export function checkArt(): string[] {
   return problems;
 }
 
+// Return a 16×16 grid of CSS colors for a given shape and frame.
+// Uses the animal's color from PETS. Empty pixels are ''.
+export function pixelsOf(shape: string, frame: number): string[][] {
+  const pet = PETS.find(function (p) { return p.shape === shape; });
+  if (!pet) return emptyGrid();
+  const frames = ART[shape] || ART.cat;
+  const rows = frames[Math.abs(frame) % frames.length];
+  const grid: string[][] = [];
+  for (let y = 0; y < SIZE; y++) {
+    const row: string[] = [];
+    for (let x = 0; x < SIZE; x++) {
+      const ch = rows[y] ? rows[y].charAt(x) : '.';
+      row.push(paintOf(ch, pet.color));
+    }
+    grid.push(row);
+  }
+  return grid;
+}
+
+function emptyGrid(): string[][] {
+  const grid: string[][] = [];
+  for (let y = 0; y < SIZE; y++) {
+    grid.push(Array(SIZE).fill(''));
+  }
+  return grid;
+}
+
 function paintOf(ch: string, color: string): string {
   if (ch === '#') return color;
   if (ch === 'e') return '#1b1b1b';
