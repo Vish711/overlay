@@ -188,12 +188,21 @@
       text-align: center;
       pointer-events: none;
     }
-    a.fullpage {
+    a.fullpage, button.fullpage {
       display: inline-block;
       margin-top: 8px;
       color: #58a6ff;
       font-size: 13px;
     }
+    /* The desktop app's "Hide desktop pets" button looks like the link. */
+    button.fullpage {
+      flex: none;
+      padding: 0;
+      border: none;
+      background: none;
+      cursor: pointer;
+    }
+    button.fullpage:hover { background: none; text-decoration: underline; }
     .pet-item.selected { border-color: #58a6ff; box-shadow: 0 0 0 1px #58a6ff; }
     .composer {
       position: fixed;
@@ -247,7 +256,7 @@
       <div class="btn-row" style="margin-top: 8px;">
         <button id="fill-screen" type="button">Cover the screen</button>
       </div>
-      <a class="fullpage" href="/overlay" target="_blank">Open the overlay on another screen</a>
+      <a class="fullpage" id="fullpage-link" href="/overlay" target="_blank">Open the overlay on another screen</a>
     </div>
 
     <div class="stage-wrap">

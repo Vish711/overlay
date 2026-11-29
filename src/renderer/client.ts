@@ -528,4 +528,23 @@ updateState({
   roomId: joinedRoom || '',
   shape: chosen.shape
 });
+
+// In the desktop app the overlay is already its own window, so the
+// "open the overlay" link becomes a button that hides or shows it.
+const desktop = window.overlayApp;
+if (desktop) {
+  const control = desktop;
+  const link = mustEl('fullpage-link');
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'fullpage';
+  btn.textContent = 'Hide desktop pets';
+  btn.addEventListener('click', function () {
+    control.toggleOverlay().then(function (visible) {
+      btn.textContent = visible ? 'Hide desktop pets' : 'Show desktop pets';
+    });
+  });
+  link.replaceWith(btn);
+}
+
 connect();
