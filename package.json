@@ -12,6 +12,7 @@
     "start": "tsc && node dist/src/main/index.js",
     "test": "tsc && node --test \"dist/tests/*.test.js\"",
     "electron:start": "npm run build && electron .",
+    "electron:build": "npm run build && electron-builder --win nsis",
     "icons": "npm run build && node scripts/make-icons.mjs"
   },
   "dependencies": {
@@ -23,5 +24,28 @@
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
     "typescript": "^5.8.0"
+  },
+  "build": {
+    "appId": "app.overlay.pets",
+    "productName": "Overlay",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "package.json",
+      "dist/src/**/*",
+      "dist/electron/**/*",
+      "src/renderer/**/*.html"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    }
   }
 }
