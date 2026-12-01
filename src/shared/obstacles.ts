@@ -1,0 +1,102 @@
+// Rectangles the user draws for pets to avoid.
+//
+// A box is described by its top-left corner (x, y) and its size (w, h),
+// in pixels on the stage.
+
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+// Boxes smaller than this are too small to bother with.
+export const MIN_SIZE = 20;
+
+// The parts of a box the user can grab.
+// "move" is the middle, "nw", "ne", "sw", "se" are the corners, "delete" is the × button.
+export type Part = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'delete';
+
+// How close (in pixels) the mouse must be to a corner to grab it.
+const CORNER_REACH = 8;
+
+// Turn the two corners of a mouse drag into a box.
+// The user can drag in any direction, so we take the smallest x and y.
+// Returns null when the box is too small to keep.
+export function boxFromCorners(x1: number, y1: number, x2: number, y2: number): Box | null {
+  const w = Math.abs(x2 - x1);
+  const h = Math.abs(y2 - y1);
+  if (w < MIN_SIZE || h < MIN_SIZE) return null;
+  return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: w, h: h };
+}
+
+// Is the point inside the box? Points exactly on the edge count as inside.
+export function isInside(box: Box, x: number, y: number): boolean {
+  return x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h;
+}
+
+// Find the box under the mouse.
+// Boxes are drawn in list order, so the last box in the list is on top.
+// Returns the box's position in the list, or -1 if nothing is under the point.
+export function findBoxAt(boxes: Box[], x: number, y: number): number {
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    if (isInside(boxes[i], x, y)) return i;
+  }
+  return -1;
+}
+
+// Which part of a box is under the mouse? Assumes the point is inside the box.
+// The × button is checked first, because it sits on the top edge.
+export function partAt(box: Box, x: number, y: number): Part {
+  // The × button: a 16 pixel square in the middle of the top edge.
+  // It is in the middle, not a corner, so the corners stay free for resizing.
+  const middle = box.x + box.w / 2;
+  const onDelete = x >= middle - 8 && x <= middle + 8 &&
+                   y >= box.y + 2 && y <= box.y + 18;
+  if (onDelete) return 'delete';
+
+  const left = x - box.x <= CORNER_REACH;
+  const right = box.x + box.w - x <= CORNER_REACH;
+  const top = y - box.y <= CORNER_REACH;
+  const bottom = box.y + box.h - y <= CORNER_REACH;
+  if (top && left) return 'nw';
+  if (top && right) return 'ne';
+  if (bottom && left) return 'sw';
+  if (bottom && right) return 'se';
+  return 'move';
+}
+
+// Return a new list without the box at this position.
+export function withoutBox(boxes: Box[], index: number): Box[] {
+  return boxes.filter(function (_box, i) { return i !== index; });
+}
+
+// Move a box by dx and dy, but keep it fully on the stage.
+export function moveBox(box: Box, dx: number, dy: number, stageW: number, stageH: number): Box {
+  const x = Math.max(0, Math.min(box.x + dx, stageW - box.w));
+  const y = Math.max(0, Math.min(box.y + dy, stageH - box.h));
+  return { x: x, y: y, w: box.w, h: box.h };
+}
+
+// Drag one corner by dx and dy. The opposite corner stays where it is.
+// The box cannot shrink below MIN_SIZE or grow past the stage.
+export function resizeBox(box: Box, corner: Part, dx: number, dy: number, stageW: number, stageH: number): Box {
+  let left = box.x;
+  let top = box.y;
+  let right = box.x + box.w;
+  let bottom = box.y + box.h;
+
+  if (corner === 'nw' || corner === 'sw') {
+    left = Math.max(0, Math.min(left + dx, right - MIN_SIZE));
+  }
+  if (corner === 'ne' || corner === 'se') {
+    right = Math.min(stageW, Math.max(right + dx, left + MIN_SIZE));
+  }
+  if (corner === 'nw' || corner === 'ne') {
+    top = Math.max(0, Math.min(top + dy, bottom - MIN_SIZE));
+  }
+  if (corner === 'sw' || corner === 'se') {
+    bottom = Math.min(stageH, Math.max(bottom + dy, top + MIN_SIZE));
+  }
+  return { x: left, y: top, w: right - left, h: bottom - top };
+}

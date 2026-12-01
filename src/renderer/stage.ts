@@ -12,6 +12,8 @@ import { applyMessage, createSession, SPEECH_MS, TALK_MS } from '../shared/sessi
 import type { ScreenEnv } from '../shared/session.js';
 import { drawPet, frameCount } from '../shared/sprites.js';
 import type { Pet, PetNote, RoomMessage, Spot } from '../shared/types.js';
+import { boxFromCorners, findBoxAt, withoutBox, partAt, moveBox, resizeBox } from '../shared/obstacles.js';
+import type { Box, Part } from '../shared/obstacles.js';
 
 export interface StageOptions {
   note?: HTMLElement | null;
@@ -30,6 +32,9 @@ export interface StageView {
   setHidden: (hidden: boolean) => void;
   isHidden: () => boolean;
   holdsPointer: (event: MouseEvent) => boolean;
+  setDrawMode: (on: boolean) => void;
+  isDrawMode: () => boolean;
+  getObstacles: () => Box[];
 }
 
 // Press H to hide or show every pet on this screen. Typing in a box
@@ -61,6 +66,19 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
   // Hidden pets are not drawn and take no clicks. They keep walking, so
   // they come back where they would have been.
   let hidden = false;
+
+  // Drawing mode: while it is on, dragging draws a box instead of moving pets.
+  let drawMode = false;
+  let obstacles: Box[] = [];
+  // Where the current drag started and where the mouse is now.
+  let drawStart: Spot | null = null;
+  let drawNow: Spot | null = null;
+  // The box under the mouse, and which part of it (move, corner, or ×).
+  let hoverIndex = -1;
+  // The box the user has pressed on last. The Delete key removes it.
+  let selectedIndex = -1;
+  // The box being moved or resized right now. Null when no box is being dragged.
+  let boxDrag: { index: number; part: Part; startX: number; startY: number; orig: Box } | null = null;
 
   function resize(): void {
     const rect = canvas.getBoundingClientRect();
@@ -130,6 +148,32 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     if (event.button !== 0) return;
     if (onComposer(event)) return;
     const point = localPoint(event);
+    // In drawing mode, the mouse draws boxes. Pets are ignored.
+    if (drawMode) {
+      // The Done button and text boxes keep working as normal. Everything else draws,
+      // because drawing mode covers the whole page, including the pet cards under it.
+      if (event.target instanceof Element && event.target.closest('#draw-obstacles, input, select, textarea')) return;
+      event.preventDefault();
+      // Pressing on a box: delete it, or start moving or resizing it.
+      const index = findBoxAt(obstacles, point.x, point.y);
+      if (index >= 0) {
+        const part = partAt(obstacles[index], point.x, point.y);
+        selectedIndex = index;
+        if (part === 'delete') {
+          obstacles = withoutBox(obstacles, index);
+          selectedIndex = -1;
+          hoverIndex = -1;
+          return;
+        }
+        boxDrag = { index: index, part: part, startX: point.x, startY: point.y, orig: obstacles[index] };
+        return;
+      }
+      // Pressing on empty space starts a new box.
+      selectedIndex = -1;
+      drawStart = point;
+      drawNow = point;
+      return;
+    }
     const pet = petAt(point.x, point.y);
     if (!pet) return;
     press = { pet: pet, x: point.x, y: point.y, moved: false };
@@ -137,7 +181,41 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     event.stopPropagation();
   }, true);
 
+  // Show which part of a box the mouse is over: move, corner, or ×.
+  // The cursor changes to match.
+  function updateHover(point: Spot): void {
+    hoverIndex = findBoxAt(obstacles, point.x, point.y);
+    let cursor = 'crosshair';
+    if (hoverIndex >= 0) {
+      const part = partAt(obstacles[hoverIndex], point.x, point.y);
+      if (part === 'move') cursor = 'move';
+      else if (part === 'delete') cursor = 'pointer';
+      else if (part === 'nw' || part === 'se') cursor = 'nwse-resize';
+      else cursor = 'nesw-resize';
+    }
+    document.body.style.cursor = cursor;
+  }
+
   window.addEventListener('mousemove', function (event) {
+    const here = localPoint(event);
+    // Moving or resizing a box: change it by how far the mouse has moved.
+    if (boxDrag) {
+      const dx = here.x - boxDrag.startX;
+      const dy = here.y - boxDrag.startY;
+      const changed = boxDrag.part === 'move'
+        ? moveBox(boxDrag.orig, dx, dy, canvas.width, canvas.height)
+        : resizeBox(boxDrag.orig, boxDrag.part, dx, dy, canvas.width, canvas.height);
+      const next = obstacles.slice();
+      next[boxDrag.index] = changed;
+      obstacles = next;
+      return;
+    }
+    // While drawing a new box, the box follows the mouse.
+    if (drawStart) {
+      drawNow = here;
+      return;
+    }
+    if (drawMode) updateHover(here);
     if (!press) return;
     const point = localPoint(event);
     if (!press.moved) {
@@ -166,7 +244,25 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     dragPet = null;
   }
 
-  window.addEventListener('mouseup', function () {
+  // Finish drawing a new box. A box that is too small is simply not kept.
+  function finishDraw(end: Spot): void {
+    const start = drawStart;
+    drawStart = null;
+    drawNow = null;
+    if (!start) return;
+    const box = boxFromCorners(start.x, start.y, end.x, end.y);
+    if (box) obstacles = obstacles.concat([box]);
+  }
+
+  window.addEventListener('mouseup', function (event) {
+    if (boxDrag) {
+      boxDrag = null;
+      return;
+    }
+    if (drawStart) {
+      finishDraw(localPoint(event));
+      return;
+    }
     if (press && !press.moved && opts.onCycle) opts.onCycle(press.pet);
     endDrag();
     press = null;
@@ -188,6 +284,18 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     const el = event.target instanceof Element ? event.target : null;
     if (el && el.closest('input, textarea, select, [contenteditable="true"]')) return;
     setHidden(!hidden);
+  });
+
+  // Delete or Backspace removes the box you pressed last, while drawing.
+  window.addEventListener('keydown', function (event) {
+    if (!drawMode || selectedIndex < 0) return;
+    if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+    const el = event.target instanceof Element ? event.target : null;
+    if (el && el.closest('input, textarea, select, [contenteditable="true"]')) return;
+    event.preventDefault();
+    obstacles = withoutBox(obstacles, selectedIndex);
+    selectedIndex = -1;
+    hoverIndex = -1;
   });
 
   window.addEventListener('contextmenu', function (event) {
@@ -281,9 +389,55 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     return { hop: hop, wiggle: wiggle, excited: excited };
   }
 
+  // Show the handles on a box that the mouse is over or that was pressed last:
+  // a blue outline, a square on each corner, and a × on the top edge.
+  function drawHandles(box: Box): void {
+    ctx.strokeStyle = '#58a6ff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(box.x, box.y, box.w, box.h);
+    const corners = [[box.x, box.y], [box.x + box.w, box.y], [box.x, box.y + box.h], [box.x + box.w, box.y + box.h]];
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < corners.length; i++) {
+      ctx.fillRect(corners[i][0] - 4, corners[i][1] - 4, 8, 8);
+    }
+    // The × delete button, in the middle of the top edge.
+    const middle = box.x + box.w / 2;
+    ctx.fillStyle = '#d73a49';
+    ctx.fillRect(middle - 8, box.y + 2, 16, 16);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('×', middle, box.y + 14);
+    ctx.textAlign = 'start';
+  }
+
+  // Draw one obstacle box. A preview box (while dragging) looks lighter.
+  function drawBox(box: Box, preview: boolean): void {
+    ctx.fillStyle = preview ? 'rgba(88,166,255,0.15)' : 'rgba(60,60,80,0.35)';
+    ctx.strokeStyle = preview ? '#58a6ff' : '#3c3c50';
+    ctx.lineWidth = 2;
+    ctx.fillRect(box.x, box.y, box.w, box.h);
+    ctx.strokeRect(box.x, box.y, box.w, box.h);
+  }
+
   function drawFrame(nowMs: number): void {
     const now = Date.now();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Boxes are drawn only while you are in drawing mode. Otherwise the screen
+    // stays clear, so you can see and click your desktop. The boxes still
+    // exist, so pets can avoid them.
+    if (drawMode) {
+      for (let i = 0; i < obstacles.length; i++) {
+        drawBox(obstacles[i], false);
+        if (i === hoverIndex || i === selectedIndex) drawHandles(obstacles[i]);
+      }
+      if (drawStart && drawNow) {
+        const preview = boxFromCorners(drawStart.x, drawStart.y, drawNow.x, drawNow.y);
+        if (preview) drawBox(preview, true);
+      }
+    }
+
     if (hidden) {
       // Nothing is drawn, so no pet or bubble shows. An empty list also
       // hides the room page's line box.
@@ -307,7 +461,9 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       drawBubble(session.pets[i], session.pets[i].drawX, session.pets[i].drawY, now);
     }
 
-    if (!session.roomId) {
+    if (drawMode) {
+      setNote('Drag empty space to draw a box. Drag a box to move it, drag a corner to resize, or click × to delete.');
+    } else if (!session.roomId) {
       setNote('Join a room, then pick a pet.');
     } else if (session.pets.length === 0) {
       setNote('Pick a pet. It floats over the whole screen. The box under it is where you type.');
@@ -356,6 +512,19 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       if (hidden) return false;
       const point = localPoint(event);
       return petAt(point.x, point.y) !== null;
-    }
+    },
+    // Turn drawing mode on or off. Turning it off ends any drag in progress.
+    setDrawMode: function (on: boolean) {
+      drawMode = on;
+      drawStart = null;
+      drawNow = null;
+      boxDrag = null;
+      hoverIndex = -1;
+      selectedIndex = -1;
+      document.body.style.cursor = on ? 'crosshair' : '';
+    },
+    isDrawMode: function () { return drawMode; },
+    // The current obstacle boxes. Step 2 (pet avoidance) will read these.
+    getObstacles: function () { return obstacles; }
   };
 }

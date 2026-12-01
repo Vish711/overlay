@@ -31,6 +31,7 @@ const statusDot = mustEl('status-dot');
 const statusText = mustEl('status');
 const clearBtn = mustEl('clear-pets');
 const hideAllBtn = mustEl('hide-all');
+const drawBtn = mustEl('draw-obstacles');
 const fillBtn = mustEl('fill-screen');
 const petList = mustEl('pet-list');
 const composer = mustEl('composer') as HTMLFormElement;
@@ -484,6 +485,13 @@ clearBtn.addEventListener('click', function () {
 // friends still see their pets. Press again (or H) to bring them back.
 hideAllBtn.addEventListener('click', function () {
   stage.setHidden(!stage.isHidden());
+});
+
+// Drawing mode: turn it on to draw obstacles, and off when you are done.
+drawBtn.addEventListener('click', function () {
+  const turnOn = !stage.isDrawMode();
+  stage.setDrawMode(turnOn);
+  drawBtn.textContent = turnOn ? 'Done drawing' : 'Draw obstacles';
 });
 
 fillBtn.addEventListener('click', function () {
