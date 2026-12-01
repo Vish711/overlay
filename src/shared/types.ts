@@ -86,6 +86,9 @@ export interface RoomMessage {
   // Box messages. A box is in pixels on the stage.
   box?: { x: number; y: number; w: number; h: number };
   boxes?: Array<{ id: string; x: number; y: number; w: number; h: number }>;
+  // Home messages. A home is a spot on the screen, as fractions from 0 to 1.
+  home?: { slot: number; x: number; y: number };
+  homes?: Array<{ slot: number; x: number; y: number }>;
 }
 
 // Anything that has a box on the screen. The grid code only needs these fields.

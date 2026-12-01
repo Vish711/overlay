@@ -29,6 +29,13 @@ export function openDatabase(file: string): DatabaseSync {
       w REAL NOT NULL,
       h REAL NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS homes (
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      slot INTEGER NOT NULL,
+      x REAL NOT NULL,
+      y REAL NOT NULL,
+      PRIMARY KEY (account_id, slot)
+    );
   `);
   return db;
 }

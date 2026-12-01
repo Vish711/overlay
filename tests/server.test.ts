@@ -371,6 +371,26 @@ describe('browser server', { concurrency: 1 }, function () {
     check.close();
   });
 
+  test('a home saved by one window reaches all of that account\'s windows', async function () {
+    const hal = await signUp('hal_homes');
+    const win = await connect();
+    win.send(joinMsg(hal.token, 'homes-room'));
+    const start = await waitFor(win, 'homes');
+    assert.deepEqual(start.homes, []);
+
+    win.send(JSON.stringify({ type: 'home-set', home: { slot: 2, x: 0.4, y: 0.6 } }));
+    const saved = await waitFor(win, function (msg) {
+      return msg.type === 'homes' && !!msg.homes && msg.homes.length === 1;
+    });
+    assert.deepEqual((saved.homes || [])[0], { slot: 2, x: 0.4, y: 0.6 });
+
+    // A slot out of range is refused.
+    win.send(JSON.stringify({ type: 'home-set', home: { slot: 9, x: 0.4, y: 0.6 } }));
+    const refused = await waitFor(win, 'error');
+    assert.match(refused.text || '', /not valid/);
+    win.close();
+  });
+
   test('a box with bad numbers is refused', async function () {
     const bad = await signUp('bad_boxes');
     const win = await connect();

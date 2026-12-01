@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openDatabase } from '../src/backend/db.js';
 import { createAccount, checkLogin, createSession, accountForToken } from '../src/backend/accounts.js';
 import { addBox, listBoxes, updateBox, removeBox, clearBoxes, MAX_BOXES } from '../src/backend/boxes.js';
+import { checkHome, listHomes, setHome } from '../src/backend/homes.js';
 
 // Each test gets its own empty database in memory.
 function fresh() {
@@ -87,4 +88,35 @@ test('deleting an account also removes its boxes and sign-in tokens', async func
   db.prepare('DELETE FROM accounts WHERE id = ?').run(a.id);
   assert.equal(listBoxes(db, a.id).length, 0);
   assert.equal(accountForToken(db, token), null);
+});
+
+test('a home is saved in its slot, and only for its own account', async function () {
+  const db = fresh();
+  const ann = await createAccount(db, 'ann_homes', 'long enough pass');
+  const bob = await createAccount(db, 'bob_homes', 'long enough pass');
+  setHome(db, ann.id, { slot: 0, x: 0.25, y: 0.5 });
+  setHome(db, ann.id, { slot: 3, x: 0.9, y: 0.1 });
+  assert.deepEqual(listHomes(db, ann.id), [
+    { slot: 0, x: 0.25, y: 0.5 },
+    { slot: 3, x: 0.9, y: 0.1 }
+  ]);
+  assert.deepEqual(listHomes(db, bob.id), []);
+});
+
+test('saving a slot again replaces the home in it', async function () {
+  const db = fresh();
+  const ann = await createAccount(db, 'ann_replace', 'long enough pass');
+  setHome(db, ann.id, { slot: 2, x: 0.1, y: 0.1 });
+  setHome(db, ann.id, { slot: 2, x: 0.7, y: 0.8 });
+  assert.deepEqual(listHomes(db, ann.id), [{ slot: 2, x: 0.7, y: 0.8 }]);
+});
+
+test('bad homes are refused', function () {
+  assert.equal(checkHome({ slot: 6, x: 0.5, y: 0.5 }), null);
+  assert.equal(checkHome({ slot: -1, x: 0.5, y: 0.5 }), null);
+  assert.equal(checkHome({ slot: 1.5, x: 0.5, y: 0.5 }), null);
+  assert.equal(checkHome({ slot: 0, x: 1.2, y: 0.5 }), null);
+  assert.equal(checkHome({ slot: 0, x: 0.5 }), null);
+  assert.equal(checkHome(null), null);
+  assert.deepEqual(checkHome({ slot: 5, x: 1, y: 0 }), { slot: 5, x: 1, y: 0 });
 });

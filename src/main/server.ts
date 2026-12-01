@@ -26,6 +26,7 @@ import type { PetNote, RoomMessage } from '../shared/types.js';
 import { openDatabase } from '../backend/db.js';
 import { createAccount, checkLogin, createSession, accountForToken } from '../backend/accounts.js';
 import { checkBox, listBoxes, addBox, updateBox, removeBox, clearBoxes } from '../backend/boxes.js';
+import { checkHome, listHomes, setHome } from '../backend/homes.js';
 
 export const DEFAULT_PORT = 55556;
 
@@ -151,6 +152,10 @@ function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): void {
     handleAccount(world, ws, msg);
     return;
   }
+  if (msg.type === 'home-set') {
+    handleHome(world, ws, msg);
+    return;
+  }
   if (msg.type === 'box-add' || msg.type === 'box-update' || msg.type === 'box-remove' || msg.type === 'box-clear') {
     handleBox(world, ws, msg);
     return;
@@ -180,6 +185,7 @@ function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): void {
   if (account) {
     setAccount(world, ws, account.id);
     sendBoxes(world, ws);
+    sendHomes(world, ws);
   }
 
   const requested = cleanRoomId(msg.roomId);
@@ -232,6 +238,7 @@ function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): void {
   attachOverlays(world, ws.ip, roomId);
   sendSnapshot(world, ws);
   sendBoxes(world, ws);
+  sendHomes(world, ws);
 }
 
 function leave(world: World, ws: PersonSocket): void {
@@ -388,6 +395,20 @@ function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): void {
   }
   setAccount(world, ws, account.id);
   sendBoxes(world, ws);
+  sendHomes(world, ws);
+}
+
+// Saves one of this account's home spots. An overlay can't change homes.
+function handleHome(world: World, ws: PersonSocket, msg: RoomMessage): void {
+  if (ws.role === 'overlay' || !ws.accountId) return;
+  const accountId = ws.accountId;
+  const home = checkHome(msg.home);
+  if (!home) {
+    send(ws, { type: 'error', text: 'That home is not valid.' });
+    return;
+  }
+  setHome(world.db, accountId, home);
+  sendHomesToAccount(world, accountId);
 }
 
 function handleBox(world: World, ws: PersonSocket, msg: RoomMessage): void {
@@ -436,6 +457,22 @@ function untrackSocket(world: World, ws: PersonSocket): void {
     if (sockets.size === 0) world.accountSockets.delete(ws.accountId);
   }
   ws.accountId = null;
+}
+
+// Sends this window the account's saved homes.
+function sendHomes(world: World, ws: PersonSocket): void {
+  if (!ws.accountId) return;
+  send(ws, { type: 'homes', homes: listHomes(world.db, ws.accountId) });
+}
+
+// Sends the account's homes to every window that account has open.
+function sendHomesToAccount(world: World, accountId: string): void {
+  const sockets = world.accountSockets.get(accountId);
+  if (!sockets) return;
+  const data = JSON.stringify({ type: 'homes', homes: listHomes(world.db, accountId) });
+  for (const ws of sockets) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(data);
+  }
 }
 
 function sendBoxes(world: World, ws: PersonSocket): void {
