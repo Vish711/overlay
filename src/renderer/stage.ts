@@ -15,8 +15,16 @@ import type { Pet, PetNote, RoomMessage, Spot } from '../shared/types.js';
 import { boxFromCorners, findBoxAt, withoutBox, partAt, moveBox, resizeBox } from '../shared/obstacles.js';
 import type { Box, Part } from '../shared/obstacles.js';
 
+// A change to one box, sent to the page so it can save it.
+export type BoxChange =
+  | { type: 'add'; box: Box }
+  | { type: 'update'; box: Box }
+  | { type: 'remove'; id: string };
+
 export interface StageOptions {
   note?: HTMLElement | null;
+  // Called when the user adds, moves, resizes, or deletes a box.
+  onBoxChange?: (change: BoxChange) => void;
   homeFor?: (msg: PetNote) => Spot | null;
   hold?: (pet: Pet) => boolean;
   onFrame?: (pets: Pet[]) => void;
@@ -35,6 +43,8 @@ export interface StageView {
   setDrawMode: (on: boolean) => void;
   isDrawMode: () => boolean;
   getObstacles: () => Box[];
+  // Replace the boxes with a list from the server.
+  setObstacles: (list: Box[]) => void;
 }
 
 // Press H to hide or show every pet on this screen. Typing in a box
@@ -160,7 +170,9 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
         const part = partAt(obstacles[index], point.x, point.y);
         selectedIndex = index;
         if (part === 'delete') {
+          const gone = obstacles[index];
           obstacles = withoutBox(obstacles, index);
+          if (gone.id) reportBox({ type: 'remove', id: gone.id });
           selectedIndex = -1;
           hoverIndex = -1;
           return;
@@ -180,6 +192,11 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     event.preventDefault();
     event.stopPropagation();
   }, true);
+
+  // Tell the page about a box change, if the page is listening.
+  function reportBox(change: BoxChange): void {
+    if (opts.onBoxChange) opts.onBoxChange(change);
+  }
 
   // Show which part of a box the mouse is over: move, corner, or ×.
   // The cursor changes to match.
@@ -206,7 +223,8 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
         ? moveBox(boxDrag.orig, dx, dy, canvas.width, canvas.height)
         : resizeBox(boxDrag.orig, boxDrag.part, dx, dy, canvas.width, canvas.height);
       const next = obstacles.slice();
-      next[boxDrag.index] = changed;
+      // Keep the id, so the server knows which box this is.
+      next[boxDrag.index] = { x: changed.x, y: changed.y, w: changed.w, h: changed.h, id: boxDrag.orig.id };
       obstacles = next;
       return;
     }
@@ -251,11 +269,19 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     drawNow = null;
     if (!start) return;
     const box = boxFromCorners(start.x, start.y, end.x, end.y);
-    if (box) obstacles = obstacles.concat([box]);
+    if (box) {
+      obstacles = obstacles.concat([box]);
+      reportBox({ type: 'add', box: box });
+    }
   }
 
   window.addEventListener('mouseup', function (event) {
     if (boxDrag) {
+      // Save the box only if it actually moved or changed size.
+      const before = boxDrag.orig;
+      const after = obstacles[boxDrag.index];
+      const moved = after && (after.x !== before.x || after.y !== before.y || after.w !== before.w || after.h !== before.h);
+      if (moved && after.id) reportBox({ type: 'update', box: after });
       boxDrag = null;
       return;
     }
@@ -293,7 +319,9 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     const el = event.target instanceof Element ? event.target : null;
     if (el && el.closest('input, textarea, select, [contenteditable="true"]')) return;
     event.preventDefault();
+    const gone = obstacles[selectedIndex];
     obstacles = withoutBox(obstacles, selectedIndex);
+    if (gone && gone.id) reportBox({ type: 'remove', id: gone.id });
     selectedIndex = -1;
     hoverIndex = -1;
   });
@@ -525,6 +553,13 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     },
     isDrawMode: function () { return drawMode; },
     // The current obstacle boxes. Step 2 (pet avoidance) will read these.
-    getObstacles: function () { return obstacles; }
+    getObstacles: function () { return obstacles; },
+    // Replace the boxes with the list from the server.
+    setObstacles: function (list: Box[]) {
+      obstacles = list.slice();
+      boxDrag = null;
+      selectedIndex = -1;
+      hoverIndex = -1;
+    }
   };
 }

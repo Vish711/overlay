@@ -10,6 +10,9 @@ const OLD_HOME_KEY = 'overlay-home';
 
 export interface SavedState {
   userId: string;
+  // The account's username, and the sign-in token the server gave us.
+  username: string;
+  token: string;
   name: string;
   roomId: string;
   shape: string;
@@ -19,6 +22,8 @@ export interface SavedState {
 function emptyState(): SavedState {
   return {
     userId: '',
+    username: '',
+    token: '',
     name: '',
     roomId: '',
     shape: 'cat',
@@ -40,6 +45,8 @@ export function loadState(): SavedState | null {
       const data = JSON.parse(raw) as Partial<SavedState>;
       const state = emptyState();
       if (typeof data.userId === 'string') state.userId = data.userId;
+      if (typeof data.username === 'string') state.username = data.username;
+      if (typeof data.token === 'string') state.token = data.token;
       if (typeof data.name === 'string') state.name = data.name;
       if (typeof data.roomId === 'string') state.roomId = data.roomId;
       if (typeof data.shape === 'string') state.shape = data.shape;
@@ -52,13 +59,9 @@ export function loadState(): SavedState | null {
     if (!oldRaw) return null;
     const oldHome = JSON.parse(oldRaw);
     if (!isSpot(oldHome)) return null;
-    return {
-      userId: '',
-      name: '',
-      roomId: '',
-      shape: 'cat',
-      home: { x: oldHome.x, y: oldHome.y }
-    };
+    const state = emptyState();
+    state.home = { x: oldHome.x, y: oldHome.y };
+    return state;
   } catch (err) {
     return null;
   }
@@ -77,6 +80,8 @@ export function saveState(state: SavedState): void {
 export function updateState(patch: Partial<SavedState>): SavedState {
   const current = loadState() || emptyState();
   if (patch.userId !== undefined) current.userId = patch.userId;
+  if (patch.username !== undefined) current.username = patch.username;
+  if (patch.token !== undefined) current.token = patch.token;
   if (patch.name !== undefined) current.name = patch.name;
   if (patch.roomId !== undefined) current.roomId = patch.roomId;
   if (patch.shape !== undefined) current.shape = patch.shape;

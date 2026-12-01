@@ -21,7 +21,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../shared/actions.js';
+import type { DatabaseSync } from 'node:sqlite';
 import type { PetNote, RoomMessage } from '../shared/types.js';
+import { openDatabase } from '../backend/db.js';
+import { createAccount, checkLogin, createSession, accountForToken } from '../backend/accounts.js';
+import { checkBox, listBoxes, addBox, updateBox, removeBox, clearBoxes } from '../backend/boxes.js';
 
 export const DEFAULT_PORT = 55556;
 
@@ -30,6 +34,8 @@ const ROOT = path.join(here, '..', '..', '..');
 const PAGE_DIR = path.join(ROOT, 'src', 'renderer');
 const SCRIPT_DIR = path.join(here, '..', 'renderer');
 const SHARED_DIR = path.join(here, '..', 'shared');
+// Accounts and boxes are saved here, in the project's data folder.
+const DATA_FILE = path.join(ROOT, 'data', 'overlay.db');
 
 const SHAPES: { [shape: string]: string } = {
   cat: '#ff6b6b',
@@ -45,6 +51,8 @@ interface PersonSocket extends WebSocket {
   roomId: string | null;
   userId: string | null;
   userName: string | null;
+  // The account this window signed in with. Null for a window that has not signed in.
+  accountId: string | null;
   ip: string;
   joinedAt: number;
 }
@@ -69,6 +77,10 @@ interface Room {
 interface World {
   rooms: Map<string, Room>;
   overlays: Set<PersonSocket>;
+  // Saved accounts and boxes.
+  db: DatabaseSync;
+  // Every open window of each account, so a box change reaches all of them.
+  accountSockets: Map<string, Set<PersonSocket>>;
 }
 
 export interface OverlayApp {
@@ -77,14 +89,19 @@ export interface OverlayApp {
   world: World;
 }
 
-export function createOverlayServer(): OverlayApp {
+// options.dbFile is where accounts and boxes are saved. Tests pass ':memory:'.
+export function createOverlayServer(options?: { dbFile?: string }): OverlayApp {
+  const dbFile = options && options.dbFile ? options.dbFile : DATA_FILE;
+  if (dbFile !== ':memory:') fs.mkdirSync(path.dirname(dbFile), { recursive: true });
   const world: World = {
     rooms: new Map(),
-    overlays: new Set()
+    overlays: new Set(),
+    db: openDatabase(dbFile),
+    accountSockets: new Map()
   };
 
   const server = http.createServer(function (req, res) {
-    handleRequest(req, res, server);
+    handleRequest(req, res, server, world);
   });
   const wss = new WebSocketServer({ server: server });
 
@@ -96,6 +113,7 @@ export function createOverlayServer(): OverlayApp {
     person.userName = null;
     person.ip = normalizeIp(req.socket.remoteAddress);
     person.joinedAt = 0;
+    person.accountId = null;
 
     person.on('message', function (data) {
       let msg: RoomMessage;
@@ -110,6 +128,7 @@ export function createOverlayServer(): OverlayApp {
 
     person.on('close', function () {
       world.overlays.delete(person);
+      untrackSocket(world, person);
       leave(world, person);
     });
   });
@@ -125,6 +144,15 @@ function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): void {
   }
   if (msg.type === 'leave') {
     leave(world, ws);
+    return;
+  }
+  // The browser tells the server who is signed in, so boxes load without a room.
+  if (msg.type === 'account') {
+    handleAccount(world, ws, msg);
+    return;
+  }
+  if (msg.type === 'box-add' || msg.type === 'box-update' || msg.type === 'box-remove' || msg.type === 'box-clear') {
+    handleBox(world, ws, msg);
     return;
   }
   if (msg.type === 'pet') {
@@ -147,6 +175,13 @@ function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): void {
   ws.userName = 'overlay';
   if (!ws.userId) ws.userId = 'overlay-' + shortId();
 
+  // An overlay that sends a sign-in token also gets that account's boxes.
+  const account = accountForToken(world.db, String(msg.token || ''));
+  if (account) {
+    setAccount(world, ws, account.id);
+    sendBoxes(world, ws);
+  }
+
   const requested = cleanRoomId(msg.roomId);
   const roomId = requested || latestRoomForIp(world, ws.ip);
   if (!roomId) {
@@ -159,31 +194,44 @@ function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): void {
 }
 
 function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): void {
+  // A person must sign in first. The token says which account this window belongs to.
+  const account = accountForToken(world.db, String(msg.token || ''));
+  if (!account) {
+    send(ws, { type: 'error', text: 'Sign in before you join a room.' });
+    return;
+  }
   const roomId = cleanRoomId(msg.roomId) || ('room-' + shortId());
-  const name = cleanName(msg.name);
+
+  // One account, one window per room. A window that closed without saying
+  // goodbye has already left the room, so the new window replaces it.
+  const before = world.rooms.get(roomId);
+  const existing = before ? before.members.get(account.id) : undefined;
+  if (existing && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
+    send(ws, { type: 'error', text: 'You are already in this room in another window.' });
+    return;
+  }
 
   if (ws.roomId && ws.roomId !== roomId) leave(world, ws);
   ws.role = 'client';
-  ws.userName = name;
   ws.joinedAt = Date.now();
+  ws.userName = account.username;
+  setAccount(world, ws, account.id);
 
   const room = ensureRoom(world, roomId);
-  let userId = cleanId(msg.id);
-  if (!userId) userId = 'user-' + shortId();
-  const existing = room.members.get(userId);
   if (existing && existing.ws !== ws) {
     existing.ws.roomId = null;
     existing.ws.close();
   }
-  ws.userId = userId;
+  ws.userId = account.id;
   ws.roomId = roomId;
-  room.members.set(userId, { ws: ws, id: userId, name: name, role: 'client' });
+  room.members.set(account.id, { ws: ws, id: account.id, name: account.username, role: 'client' });
 
-  send(ws, { type: 'joined', roomId: roomId, userId: userId, name: name });
-  broadcast(world, roomId, { type: 'user_joined', user: { id: userId, name: name } }, ws);
+  send(ws, { type: 'joined', roomId: roomId, userId: account.id, name: account.username });
+  broadcast(world, roomId, { type: 'user_joined', user: { id: account.id, name: account.username } }, ws);
   broadcastPresence(world, roomId);
   attachOverlays(world, ws.ip, roomId);
   sendSnapshot(world, ws);
+  sendBoxes(world, ws);
 }
 
 function leave(world: World, ws: PersonSocket): void {
@@ -320,6 +368,140 @@ function handleRemove(world: World, ws: PersonSocket, msg: RoomMessage): void {
     room.pets.delete(msg.id);
     broadcast(world, ws.roomId, { type: 'remove', id: msg.id });
   }
+}
+
+// Box changes from a browser window. Only signed-in windows can change boxes,
+// and every window of that account hears about the change.
+// Ties this window to a signed-in person, whether or not it is in a room.
+// Boxes belong to the person, so this is all it takes to see and draw them.
+// An empty token signs the window out of the account.
+function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): void {
+  const token = String(msg.token || '');
+  if (!token) {
+    untrackSocket(world, ws);
+    return;
+  }
+  const account = accountForToken(world.db, token);
+  if (!account) {
+    send(ws, { type: 'error', text: 'Sign in again.' });
+    return;
+  }
+  setAccount(world, ws, account.id);
+  sendBoxes(world, ws);
+}
+
+function handleBox(world: World, ws: PersonSocket, msg: RoomMessage): void {
+  if (ws.role === 'overlay' || !ws.accountId) return;
+  const accountId = ws.accountId;
+  try {
+    if (msg.type === 'box-add') {
+      const box = checkBox(msg.box);
+      if (!box) throw new Error('That box is not valid.');
+      addBox(world.db, accountId, box);
+    } else if (msg.type === 'box-update') {
+      const box = checkBox(msg.box);
+      const changed = box !== null && updateBox(world.db, accountId, {
+        id: String(msg.id || ''), x: box.x, y: box.y, w: box.w, h: box.h
+      });
+      if (!changed) throw new Error('That box is not valid.');
+    } else if (msg.type === 'box-remove') {
+      removeBox(world.db, accountId, String(msg.id || ''));
+    } else if (msg.type === 'box-clear') {
+      clearBoxes(world.db, accountId);
+    }
+  } catch (err) {
+    send(ws, { type: 'error', text: (err as Error).message });
+    return;
+  }
+  sendBoxesToAccount(world, accountId);
+}
+
+// Records which account a window belongs to.
+function setAccount(world: World, ws: PersonSocket, accountId: string): void {
+  untrackSocket(world, ws);
+  ws.accountId = accountId;
+  let sockets = world.accountSockets.get(accountId);
+  if (!sockets) {
+    sockets = new Set();
+    world.accountSockets.set(accountId, sockets);
+  }
+  sockets.add(ws);
+}
+
+function untrackSocket(world: World, ws: PersonSocket): void {
+  if (!ws.accountId) return;
+  const sockets = world.accountSockets.get(ws.accountId);
+  if (sockets) {
+    sockets.delete(ws);
+    if (sockets.size === 0) world.accountSockets.delete(ws.accountId);
+  }
+  ws.accountId = null;
+}
+
+function sendBoxes(world: World, ws: PersonSocket): void {
+  if (!ws.accountId) return;
+  send(ws, { type: 'boxes', boxes: listBoxes(world.db, ws.accountId) });
+}
+
+function sendBoxesToAccount(world: World, accountId: string): void {
+  const sockets = world.accountSockets.get(accountId);
+  if (!sockets) return;
+  const data = JSON.stringify({ type: 'boxes', boxes: listBoxes(world.db, accountId) });
+  for (const ws of sockets) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(data);
+  }
+}
+
+// Sign-up and log-in. Both answer with a token that the browser keeps.
+async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, world: World, url: string): Promise<void> {
+  let body: { username?: unknown; password?: unknown } = {};
+  try {
+    body = JSON.parse(await readBody(req)) as { username?: unknown; password?: unknown };
+  } catch (err) {
+    sendJson(res, 400, { error: 'Send a username and password.' });
+    return;
+  }
+  const username = typeof body.username === 'string' ? body.username.trim() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  try {
+    if (url === '/api/signup') {
+      const account = await createAccount(world.db, username, password);
+      sendJson(res, 200, { token: createSession(world.db, account.id), userId: account.id, username: account.username });
+      return;
+    }
+    const account = await checkLogin(world.db, username, password);
+    if (!account) {
+      sendJson(res, 401, { error: 'Wrong username or password.' });
+      return;
+    }
+    sendJson(res, 200, { token: createSession(world.db, account.id), userId: account.id, username: account.username });
+  } catch (err) {
+    sendJson(res, 400, { error: (err as Error).message });
+  }
+}
+
+// Reads the request body. Refuses anything over 4 KB, which is far more than a sign-in needs.
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise(function (resolve, reject) {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', function (chunk: Buffer) {
+      size += chunk.length;
+      if (size > 4096) {
+        reject(new Error('Request too large.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', function () { resolve(Buffer.concat(chunks).toString('utf8')); });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
 }
 
 function attachOverlays(world: World, ip: string, roomId: string): void {
@@ -517,8 +699,13 @@ export function lanAddresses(): string[] {
   return found;
 }
 
-function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, server: http.Server): void {
+function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, server: http.Server, world: World): void {
   const url = (req.url || '/').split('?')[0];
+
+  if (req.method === 'POST' && (url === '/api/signup' || url === '/api/login')) {
+    handleAuth(req, res, world, url);
+    return;
+  }
 
   if (url === '/info') {
     const address = server.address();

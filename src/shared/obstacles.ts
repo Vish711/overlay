@@ -8,6 +8,8 @@ export interface Box {
   y: number;
   w: number;
   h: number;
+  // The id the server gave this box. A box drawn but not yet saved has no id.
+  id?: string;
 }
 
 // Boxes smaller than this are too small to bother with.

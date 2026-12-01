@@ -81,6 +81,11 @@ export interface RoomMessage {
   to?: string;
   toName?: string;
   action?: string;
+  // Sign-in token, sent when a window joins.
+  token?: string;
+  // Box messages. A box is in pixels on the stage.
+  box?: { x: number; y: number; w: number; h: number };
+  boxes?: Array<{ id: string; x: number; y: number; w: number; h: number }>;
 }
 
 // Anything that has a box on the screen. The grid code only needs these fields.

@@ -236,6 +236,25 @@
     <p class="tagline">One pet per person, overlaid on the whole screen. Type under yours. Your friend sees that pet say it.</p>
 
     <div class="card">
+      <h2>Account</h2>
+      <div id="account-signed-out">
+        <input id="account-name" placeholder="Username (3 to 20 letters, numbers, _)" maxlength="20" autocomplete="username" />
+        <input id="account-pass" type="password" placeholder="Password (at least 8 characters)" autocomplete="current-password" />
+        <div class="btn-row">
+          <button id="log-in" class="primary" type="button">Log in</button>
+          <button id="sign-up" type="button">Create account</button>
+        </div>
+      </div>
+      <div id="account-signed-in" hidden>
+        <div class="room-info">Signed in as <span id="account-who"></span>.</div>
+        <div class="btn-row">
+          <button id="sign-out" type="button">Sign out</button>
+        </div>
+      </div>
+      <div id="account-note" class="note"></div>
+    </div>
+
+    <div class="card">
       <h2>Room</h2>
       <input id="server" placeholder="Server (host:port)" />
       <div class="btn-row" style="margin-bottom: 8px;">
@@ -292,7 +311,7 @@
       <div class="btn-row" style="margin-top: 8px;">
         <button id="draw-obstacles" type="button">Draw obstacles</button>
       </div>
-      <p class="hint" style="margin-top: 8px; margin-bottom: 0;">Obstacles are boxes that pets will avoid. They last until you refresh the page.</p>
+      <p class="hint" style="margin-top: 8px; margin-bottom: 0;">Obstacles are boxes that pets will avoid. They are saved to your account, so they are still there after a refresh.</p>
     </div>
 
     <div class="card">

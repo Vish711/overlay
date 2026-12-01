@@ -93,7 +93,8 @@ function connect(): void {
   socket = new WebSocket('ws://' + location.host);
   socket.onopen = function () {
     if (!socket) return;
-    socket.send(JSON.stringify({ type: 'join', role: 'overlay' }));
+    const saved = loadState();
+    socket.send(JSON.stringify({ type: 'join', role: 'overlay', token: saved ? saved.token : '' }));
   };
   socket.onmessage = function (event) {
     let msg: RoomMessage;

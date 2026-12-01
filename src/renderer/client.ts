@@ -11,6 +11,7 @@
 // page reads the same save, so the pet starts in the same place there.
 
 import { attach } from './stage.js';
+import type { BoxChange } from './stage.js';
 import { drawPet, frameCount, PETS } from '../shared/sprites.js';
 import type { Animal } from '../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../shared/save.js';
@@ -21,6 +22,15 @@ const roomInput = mustInput('room');
 const nameInput = mustInput('name');
 const serverInput = mustInput('server');
 const joinBtn = mustEl('join');
+const accountName = mustInput('account-name');
+const accountPass = mustInput('account-pass');
+const logInBtn = mustEl('log-in');
+const signUpBtn = mustEl('sign-up');
+const signOutBtn = mustEl('sign-out');
+const accountSignedOut = mustEl('account-signed-out');
+const accountSignedIn = mustEl('account-signed-in');
+const accountWho = mustEl('account-who');
+const accountNote = mustEl('account-note');
 const leaveBtn = mustEl('leave');
 const useServerBtn = mustEl('use-server');
 const roomInfo = mustEl('room-info');
@@ -43,6 +53,8 @@ const remembered = loadState();
 let socket: WebSocket | null = null;
 let joinedRoom: string | null = remembered && remembered.roomId ? remembered.roomId : null;
 let myId = remembered && remembered.userId ? remembered.userId : ('user-' + Math.random().toString(36).slice(2, 8));
+// The sign-in token from the server. Joining a room needs it.
+let myToken = remembered && remembered.token ? remembered.token : '';
 let lanHint = '';
 let chosen = pets[0];
 let lineFocused = false;
@@ -57,6 +69,7 @@ if (remembered && remembered.shape) {
 
 const stage = attach(stageCanvas, {
   note: mustEl('stage-note'),
+  onBoxChange: sendBoxChange,
   homeFor: function (msg) {
     if (msg.userId !== myId) return null;
     return loadHome();
@@ -233,15 +246,104 @@ function sendJson(payload: RoomMessage): boolean {
   return true;
 }
 
+// Box changes go to the server, which saves them to this account.
+function sendBoxChange(change: BoxChange): void {
+  if (!myToken) {
+    showNote('Sign in to save your boxes.');
+    return;
+  }
+  if (change.type === 'add') {
+    sendJson({ type: 'box-add', box: boxShape(change.box) });
+  } else if (change.type === 'update') {
+    sendJson({ type: 'box-update', id: change.box.id, box: boxShape(change.box) });
+  } else {
+    sendJson({ type: 'box-remove', id: change.id });
+  }
+}
+
+// Only the numbers go to the server, not the id.
+function boxShape(box: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number } {
+  return { x: box.x, y: box.y, w: box.w, h: box.h };
+}
+
 function sendJoin(roomId: string): void {
+  if (!myToken) {
+    showNote('Sign in first.');
+    return;
+  }
   sendJson({
     type: 'join',
     roomId: roomId || '',
     name: nameInput.value,
     id: myId,
+    token: myToken,
     role: 'client'
   });
 }
+
+// Tell the server which person this window is, so it sends that person's boxes.
+// This works even when the window is not in a room.
+function sendAccountBind(): void {
+  if (myToken) sendJson({ type: 'account', token: myToken });
+}
+
+// Sign-up or log-in. The server answers with a token, which this browser keeps.
+async function sendAccount(path: string): Promise<void> {
+  const username = accountName.value.trim();
+  const password = accountPass.value;
+  if (!username || !password) {
+    accountNote.textContent = 'Type a username and password.';
+    return;
+  }
+  try {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: username, password: password })
+    });
+    const data = (await res.json()) as { token?: string; userId?: string; username?: string; error?: string };
+    if (!res.ok || !data.token || !data.userId) {
+      accountNote.textContent = data.error || 'Something went wrong.';
+      return;
+    }
+    keepAccount(data.token, data.userId, data.username || username);
+    accountPass.value = '';
+    accountNote.textContent = '';
+  } catch (err) {
+    accountNote.textContent = 'Could not reach the server.';
+  }
+}
+
+// Remember the account in this browser, and show who is signed in.
+function keepAccount(token: string, userId: string, username: string): void {
+  myToken = token;
+  myId = userId;
+  updateState({ token: token, userId: userId, username: username });
+  showAccount();
+  sendAccountBind();
+}
+
+function showAccount(): void {
+  const signedIn = !!myToken;
+  accountSignedOut.hidden = signedIn;
+  accountSignedIn.hidden = !signedIn;
+  const state = loadState();
+  accountWho.textContent = state && state.username ? state.username : '';
+}
+
+logInBtn.addEventListener('click', function () { sendAccount('/api/login'); });
+signUpBtn.addEventListener('click', function () { sendAccount('/api/signup'); });
+signOutBtn.addEventListener('click', function () {
+  // Leave the room first, then forget the account in this browser.
+  if (inRoom()) leaveBtn.click();
+  sendJson({ type: 'account', token: '' });
+  myToken = '';
+  myId = 'user-' + Math.random().toString(36).slice(2, 8);
+  stage.setObstacles([]);
+  updateState({ token: '', username: '', userId: '' });
+  showAccount();
+});
+showAccount();
 
 function showPet(text: string): boolean {
   if (!requireRoom()) return false;
@@ -391,6 +493,7 @@ function connect(): void {
   socket.addEventListener('open', function () {
     setConnected(true);
     showNote('');
+    sendAccountBind();
     if (joinedRoom) sendJoin(joinedRoom);
   });
   socket.addEventListener('close', function () {
@@ -440,6 +543,8 @@ function onMessage(msg: RoomMessage): void {
     showNote(msg.user.name + ' left.');
   }
   if (msg.type === 'error') showNote(msg.text || 'Something went wrong.');
+  // The server's list of this account's boxes, sent on join and after every change.
+  if (msg.type === 'boxes') stage.setObstacles(msg.boxes || []);
 }
 
 joinBtn.addEventListener('click', function () {
