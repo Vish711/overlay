@@ -8,6 +8,11 @@
 
 import { DANCE_MS } from '../shared/actions.js';
 import { stepPets } from '../shared/movement.js';
+import { cellAtTick, pixelFor, tickAt } from '../shared/round.js';
+import type { Round } from '../shared/round.js';
+import { HOME_SLOTS, homeSpotFor, toFractions } from '../shared/home-spots.js';
+import { rectHitsBox } from '../shared/obstacles.js';
+import type { SavedHome } from '../shared/home-spots.js';
 import { applyMessage, createSession, SPEECH_MS, TALK_MS } from '../shared/session.js';
 import type { ScreenEnv } from '../shared/session.js';
 import { drawPet, frameCount } from '../shared/sprites.js';
@@ -25,6 +30,8 @@ export interface StageOptions {
   note?: HTMLElement | null;
   // Called when the user adds, moves, resizes, or deletes a box.
   onBoxChange?: (change: BoxChange) => void;
+  // Called when the user drops a home circle in a new spot.
+  onHomeChange?: (home: SavedHome) => void;
   homeFor?: (msg: PetNote) => Spot | null;
   hold?: (pet: Pet) => boolean;
   onFrame?: (pets: Pet[]) => void;
@@ -45,11 +52,21 @@ export interface StageView {
   getObstacles: () => Box[];
   // Replace the boxes with a list from the server.
   setObstacles: (list: Box[]) => void;
+  // Start a new round from the server. Pets walk its routes.
+  setRound: (round: Round | null) => void;
+  // The saved homes from the server.
+  setHomes: (list: SavedHome[]) => void;
+  setHomesMode: (on: boolean) => void;
+  isHomesMode: () => boolean;
 }
 
 // Press H to hide or show every pet on this screen. Typing in a box
 // (like the line under your pet) does not trigger it.
 const HIDE_KEY = 'h';
+
+// The radius of a home circle, and how close a press must be to grab it.
+const HOME_RADIUS = 18;
+const HOME_GRAB = 22;
 
 interface Press {
   pet: Pet;
@@ -89,6 +106,16 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
   let selectedIndex = -1;
   // The box being moved or resized right now. Null when no box is being dragged.
   let boxDrag: { index: number; part: Part; startX: number; startY: number; orig: Box } | null = null;
+  // The round the server sent, and when it started on this screen.
+  let round: Round | null = null;
+  let roundStart = 0;
+  // Pets already placed on this round. A pet new to the round starts on its first square.
+  let placed = new WeakSet<Pet>();
+  // Homes mode: the six home circles can be dragged. Pets are ignored.
+  let homesMode = false;
+  let savedHomes: SavedHome[] = [];
+  // The home circle being dragged, and where it is now (in pixels).
+  let homeDrag: { slot: number; x: number; y: number } | null = null;
 
   function resize(): void {
     const rect = canvas.getBoundingClientRect();
@@ -186,6 +213,16 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       drawNow = point;
       return;
     }
+    // In homes mode, pressing a home circle picks it up. Pets are ignored.
+    if (homesMode) {
+      const slot = homeAt(point.x, point.y);
+      if (slot >= 0) {
+        event.preventDefault();
+        const center = homeCenter(slot);
+        homeDrag = { slot: slot, x: center.x, y: center.y };
+      }
+      return;
+    }
     const pet = petAt(point.x, point.y);
     if (!pet) return;
     press = { pet: pet, x: point.x, y: point.y, moved: false };
@@ -215,6 +252,12 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
 
   window.addEventListener('mousemove', function (event) {
     const here = localPoint(event);
+    // Moving a home circle.
+    if (homeDrag) {
+      homeDrag.x = here.x;
+      homeDrag.y = here.y;
+      return;
+    }
     // Moving or resizing a box: change it by how far the mouse has moved.
     if (boxDrag) {
       const dx = here.x - boxDrag.startX;
@@ -276,6 +319,14 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
   }
 
   window.addEventListener('mouseup', function (event) {
+    // Dropping a home circle saves its new spot. The server sends the list back.
+    if (homeDrag) {
+      const drop = homeDrag;
+      homeDrag = null;
+      const frac = toFractions(drop.x, drop.y, canvas.width, canvas.height);
+      if (opts.onHomeChange) opts.onHomeChange({ slot: drop.slot, x: frac.x, y: frac.y });
+      return;
+    }
     if (boxDrag) {
       // Save the box only if it actually moved or changed size.
       const before = boxDrag.orig;
@@ -448,6 +499,83 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     ctx.strokeRect(box.x, box.y, box.w, box.h);
   }
 
+  // The center of a home circle, in pixels. A dragged circle sits under the mouse.
+  function homeCenter(slot: number): { x: number; y: number } {
+    if (homeDrag && homeDrag.slot === slot) return { x: homeDrag.x, y: homeDrag.y };
+    const spot = homeSpotFor(slot, savedHomes);
+    return { x: spot.x * canvas.width, y: spot.y * canvas.height };
+  }
+
+  // The slot whose circle is under this point, or -1.
+  function homeAt(x: number, y: number): number {
+    for (let slot = 0; slot < HOME_SLOTS; slot++) {
+      const center = homeCenter(slot);
+      if (Math.hypot(x - center.x, y - center.y) <= HOME_GRAB) return slot;
+    }
+    return -1;
+  }
+
+  // Draws the six home circles. Saved ones are solid, unsaved ones are dashed.
+  function drawHomeMarkers(): void {
+    for (let slot = 0; slot < HOME_SLOTS; slot++) {
+      const center = homeCenter(slot);
+      const saved = savedHomes.some(function (home) { return home.slot === slot; });
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, HOME_RADIUS, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fill();
+      ctx.setLineDash(saved ? [] : [6, 4]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#333';
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#333';
+      ctx.font = 'bold 16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(slot + 1), center.x, center.y);
+      ctx.restore();
+    }
+  }
+
+  // Starts a new round. Pets walk its routes from now on.
+  function applyRound(next: Round | null): void {
+    round = next;
+    roundStart = Date.now();
+    placed = new WeakSet<Pet>();
+  }
+
+  // Moves one pet along its route for this round. Returns false if the pet has no
+  // route (or is being dragged), so the caller lets it wander as before.
+  function walkRound(pet: Pet, now: number, dt: number): boolean {
+    if (!round || pet.dragging) return false;
+    const route = round.routes.find(function (r) { return r.petId === pet.userId; });
+    if (!route || route.cells.length === 0) return false;
+    const cell = cellAtTick(route.cells, tickAt(roundStart, now, round.tickMs));
+    const spot = pixelFor(cell, pet.width);
+    if (!placed.has(pet)) {
+      // A pet new to this round starts on its first square, with no walk across the screen.
+      placed.add(pet);
+      pet.x = spot.x;
+      pet.y = spot.y;
+      pet.vx = 0;
+      pet.vy = 0;
+      return true;
+    }
+    // Ease toward the square. This keeps up with a pet that falls behind,
+    // and it looks like walking rather than jumping.
+    const step = 1 - Math.exp(-dt * 12);
+    const moveX = (spot.x - pet.x) * step;
+    const moveY = (spot.y - pet.y) * step;
+    pet.x += moveX;
+    pet.y += moveY;
+    pet.vx = dt > 0 ? moveX / dt : 0;
+    pet.vy = dt > 0 ? moveY / dt : 0;
+    if (Math.abs(pet.vx) > 1) pet.facing = pet.vx < 0 ? -1 : 1;
+    return true;
+  }
+
   function drawFrame(nowMs: number): void {
     const now = Date.now();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -465,6 +593,8 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
         if (preview) drawBox(preview, true);
       }
     }
+
+    if (homesMode) drawHomeMarkers();
 
     if (hidden) {
       // Nothing is drawn, so no pet or bubble shows. An empty list also
@@ -489,7 +619,9 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       drawBubble(session.pets[i], session.pets[i].drawX, session.pets[i].drawY, now);
     }
 
-    if (drawMode) {
+    if (homesMode) {
+      setNote('Drag the numbered circles to where each home is. Pets walk to them.');
+    } else if (drawMode) {
       setNote('Drag empty space to draw a box. Drag a box to move it, drag a corner to resize, or click × to delete.');
     } else if (!session.roomId) {
       setNote('Join a room, then pick a pet.');
@@ -516,10 +648,33 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
         session.pets[i].vy = 0;
       }
     }
-    stepPets(session.pets, {
+    // Pets on a round walk their route. Held pets sit, and pets with no route wander as before.
+    const wanderers: Pet[] = [];
+    const nowWall = Date.now();
+    for (let i = 0; i < session.pets.length; i++) {
+      const pet = session.pets[i];
+      const held = opts.hold ? opts.hold(pet) : false;
+      if (!held && walkRound(pet, nowWall, Math.min(dt, 0.05))) continue;
+      wanderers.push(pet);
+    }
+    // Remember where each wanderer was, so a step into a box can be undone.
+    const before = wanderers.map(function (pet) { return { x: pet.x, y: pet.y }; });
+    stepPets(wanderers, {
       width: canvas.width || 800,
       height: canvas.height || 600
-    }, dt, Date.now(), Math.random);
+    }, dt, nowWall, Math.random);
+    // A wandering pet can't walk into a box. If this step put it in one, step back.
+    // A pet that already started inside a box is allowed to move out.
+    for (let i = 0; i < wanderers.length; i++) {
+      const pet = wanderers[i];
+      const wasInside = rectHitsBox(before[i].x, before[i].y, pet.width, pet.height, obstacles);
+      if (!wasInside && rectHitsBox(pet.x, pet.y, pet.width, pet.height, obstacles)) {
+        pet.x = before[i].x;
+        pet.y = before[i].y;
+        pet.vx = 0;
+        pet.vy = 0;
+      }
+    }
     drawFrame(nowMs);
     requestAnimationFrame(loop);
   }
@@ -544,6 +699,7 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     // Turn drawing mode on or off. Turning it off ends any drag in progress.
     setDrawMode: function (on: boolean) {
       drawMode = on;
+      if (on) homesMode = false;
       drawStart = null;
       drawNow = null;
       boxDrag = null;
@@ -560,6 +716,16 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       boxDrag = null;
       selectedIndex = -1;
       hoverIndex = -1;
-    }
+    },
+    setRound: applyRound,
+    setHomes: function (list: SavedHome[]) {
+      savedHomes = list.slice();
+    },
+    setHomesMode: function (on: boolean) {
+      homesMode = on;
+      if (on) drawMode = false;
+      homeDrag = null;
+    },
+    isHomesMode: function () { return homesMode; }
   };
 }

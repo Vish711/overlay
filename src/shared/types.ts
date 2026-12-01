@@ -1,3 +1,5 @@
+import type { Round } from './round.js';
+
 // The shapes of the objects we pass around.
 // An interface is just a list of fields. It does not run any code.
 
@@ -89,6 +91,10 @@ export interface RoomMessage {
   // Home messages. A home is a spot on the screen, as fractions from 0 to 1.
   home?: { slot: number; x: number; y: number };
   homes?: Array<{ slot: number; x: number; y: number }>;
+  // The window's size in pixels, sent on sign-in.
+  screen?: { width: number; height: number };
+  // One round of pet routes, one cell per tick. Sent to a window in a room.
+  round?: Round;
 }
 
 // Anything that has a box on the screen. The grid code only needs these fields.

@@ -3,9 +3,11 @@
 
 import type { Box } from '../../shared/obstacles.js';
 import type { Cell } from './types.js';
+import { CELL_SIZE } from '../../shared/round.js';
 
 // Size of one square, in pixels.
-export const CELL_SIZE = 20;
+// The square size is shared with the browser, so it is defined once in shared/round.ts.
+export { CELL_SIZE };
 
 export interface Grid {
   cols: number;

@@ -12,6 +12,7 @@
 
 import { attach } from './stage.js';
 import type { BoxChange } from './stage.js';
+import type { SavedHome } from '../shared/home-spots.js';
 import { drawPet, frameCount, PETS } from '../shared/sprites.js';
 import type { Animal } from '../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../shared/save.js';
@@ -42,6 +43,7 @@ const statusText = mustEl('status');
 const clearBtn = mustEl('clear-pets');
 const hideAllBtn = mustEl('hide-all');
 const drawBtn = mustEl('draw-obstacles');
+const homesBtn = mustEl('set-homes');
 const fillBtn = mustEl('fill-screen');
 const petList = mustEl('pet-list');
 const composer = mustEl('composer') as HTMLFormElement;
@@ -70,6 +72,7 @@ if (remembered && remembered.shape) {
 const stage = attach(stageCanvas, {
   note: mustEl('stage-note'),
   onBoxChange: sendBoxChange,
+  onHomeChange: sendHomeChange,
   homeFor: function (msg) {
     if (msg.userId !== myId) return null;
     return loadHome();
@@ -247,6 +250,15 @@ function sendJson(payload: RoomMessage): boolean {
 }
 
 // Box changes go to the server, which saves them to this account.
+// Saves one home's new spot on the server. The server sends the list back.
+function sendHomeChange(home: SavedHome): void {
+  if (!myToken) {
+    showNote('Sign in to save your homes.');
+    return;
+  }
+  sendJson({ type: 'home-set', home: home });
+}
+
 function sendBoxChange(change: BoxChange): void {
   if (!myToken) {
     showNote('Sign in to save your boxes.');
@@ -284,7 +296,13 @@ function sendJoin(roomId: string): void {
 // Tell the server which person this window is, so it sends that person's boxes.
 // This works even when the window is not in a room.
 function sendAccountBind(): void {
-  if (myToken) sendJson({ type: 'account', token: myToken });
+  if (myToken) {
+    sendJson({
+      type: 'account',
+      token: myToken,
+      screen: { width: window.innerWidth, height: window.innerHeight }
+    });
+  }
 }
 
 // Sign-up or log-in. The server answers with a token, which this browser keeps.
@@ -545,6 +563,10 @@ function onMessage(msg: RoomMessage): void {
   if (msg.type === 'error') showNote(msg.text || 'Something went wrong.');
   // The server's list of this account's boxes, sent on join and after every change.
   if (msg.type === 'boxes') stage.setObstacles(msg.boxes || []);
+  // The server's saved homes for this account, sent on sign-in and after every change.
+  if (msg.type === 'homes') stage.setHomes(msg.homes || []);
+  // The server's pet routes for this round, sent to each window in the room.
+  if (msg.type === 'round' && msg.round) stage.setRound(msg.round);
 }
 
 joinBtn.addEventListener('click', function () {
@@ -562,6 +584,7 @@ leaveBtn.addEventListener('click', function () {
   joinedRoom = null;
   stage.session.roomId = null;
   stage.session.pets = [];
+  stage.setRound(null);
   composer.hidden = true;
   updateState({ roomId: '' });
   describeRoom();
@@ -592,11 +615,20 @@ hideAllBtn.addEventListener('click', function () {
   stage.setHidden(!stage.isHidden());
 });
 
+// Set homes mode: turn it on to drag the six home circles, and off when you are done.
+homesBtn.addEventListener('click', function () {
+  const turnOn = !stage.isHomesMode();
+  stage.setHomesMode(turnOn);
+  homesBtn.textContent = turnOn ? 'Done setting homes' : 'Set homes';
+  drawBtn.textContent = 'Draw obstacles';
+});
+
 // Drawing mode: turn it on to draw obstacles, and off when you are done.
 drawBtn.addEventListener('click', function () {
   const turnOn = !stage.isDrawMode();
   stage.setDrawMode(turnOn);
   drawBtn.textContent = turnOn ? 'Done drawing' : 'Draw obstacles';
+  homesBtn.textContent = 'Set homes';
 });
 
 fillBtn.addEventListener('click', function () {

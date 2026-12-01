@@ -391,6 +391,43 @@ describe('browser server', { concurrency: 1 }, function () {
     win.close();
   });
 
+  test('a window in a room with homes gets a round of routes', async function () {
+    const rex = await signUp('rex_round');
+    const win = await connect();
+    win.send(JSON.stringify({ type: 'account', token: rex.token, screen: { width: 200, height: 100 } }));
+    win.send(JSON.stringify({ type: 'home-set', home: { slot: 0, x: 0.1, y: 0.5 } }));
+    win.send(JSON.stringify({ type: 'home-set', home: { slot: 1, x: 0.85, y: 0.5 } }));
+    win.send(joinMsg(rex.token, 'round-room'));
+
+    const sent = await waitFor(win, function (msg) { return msg.type === 'round'; });
+    const round = sent.round!;
+    assert.equal(round.endTick, 7);
+    const route = round.routes.find(function (r) { return r.petId === rex.userId; })!;
+    assert.deepEqual(route.cells[0], { col: 1, row: 2 });
+    assert.deepEqual(route.cells[route.cells.length - 1], { col: 8, row: 2 });
+    win.close();
+  });
+
+  test('a window is warned when its room has more pets than homes', async function () {
+    const tom = await signUp('tom_short');
+    const tomWin = await connect();
+    tomWin.send(joinMsg(tom.token, 'short-room'));
+    await waitFor(tomWin, 'joined');
+
+    const kim = await signUp('kim_short');
+    const win = await connect();
+    win.send(JSON.stringify({ type: 'account', token: kim.token, screen: { width: 200, height: 100 } }));
+    win.send(JSON.stringify({ type: 'home-set', home: { slot: 0, x: 0.1, y: 0.5 } }));
+    win.send(joinMsg(kim.token, 'short-room'));
+
+    const warning = await waitFor(win, function (msg) {
+      return msg.type === 'error' && /You have 1 home/.test(msg.text || '');
+    });
+    assert.match(warning.text!, /Set 1 more home/);
+    win.close();
+    tomWin.close();
+  });
+
   test('a box with bad numbers is refused', async function () {
     const bad = await signUp('bad_boxes');
     const win = await connect();

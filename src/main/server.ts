@@ -27,6 +27,8 @@ import { openDatabase } from '../backend/db.js';
 import { createAccount, checkLogin, createSession, accountForToken } from '../backend/accounts.js';
 import { checkBox, listBoxes, addBox, updateBox, removeBox, clearBoxes } from '../backend/boxes.js';
 import { checkHome, listHomes, setHome } from '../backend/homes.js';
+import { advancePets, type RoundPet } from '../backend/planner/rounds.js';
+import { checkScreen, homeSlots, homesShortMessage, planRound, routesOf, RETRY_MS, syncPets, TICK_MS, type Screen } from '../backend/world.js';
 
 export const DEFAULT_PORT = 55556;
 
@@ -56,6 +58,14 @@ interface PersonSocket extends WebSocket {
   accountId: string | null;
   ip: string;
   joinedAt: number;
+  // The window's size in pixels, sent on sign-in. The round planner needs it.
+  screen?: Screen;
+  // The pets this window sees, as they stand before the next round.
+  pets?: RoundPet[];
+  // The timer that starts the next round.
+  roundTimer?: ReturnType<typeof setTimeout>;
+  // The last home warning sent to this window, so it isn't repeated every round.
+  homeAlert?: string;
 }
 
 interface Member {
@@ -239,9 +249,13 @@ function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): void {
   sendSnapshot(world, ws);
   sendBoxes(world, ws);
   sendHomes(world, ws);
+  // A new join starts the pets fresh for this room.
+  stopRounds(ws);
+  startRounds(world, ws);
 }
 
 function leave(world: World, ws: PersonSocket): void {
+  stopRounds(ws);
   if (!ws.roomId || !world.rooms.has(ws.roomId)) {
     ws.roomId = null;
     return;
@@ -385,6 +399,7 @@ function handleRemove(world: World, ws: PersonSocket, msg: RoomMessage): void {
 function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): void {
   const token = String(msg.token || '');
   if (!token) {
+    stopRounds(ws);
     untrackSocket(world, ws);
     return;
   }
@@ -396,6 +411,10 @@ function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): void {
   setAccount(world, ws, account.id);
   sendBoxes(world, ws);
   sendHomes(world, ws);
+  // The window's size, in pixels. Boxes and homes are planned against it.
+  const screen = checkScreen(msg.screen);
+  if (screen) ws.screen = screen;
+  startRounds(world, ws);
 }
 
 // Saves one of this account's home spots. An overlay can't change homes.
@@ -457,6 +476,70 @@ function untrackSocket(world: World, ws: PersonSocket): void {
     if (sockets.size === 0) world.accountSockets.delete(ws.accountId);
   }
   ws.accountId = null;
+}
+
+// Starts this window's round loop. Does nothing if it's already running.
+function startRounds(world: World, ws: PersonSocket): void {
+  if (ws.roundTimer) return;
+  runRoundFor(world, ws);
+}
+
+// Stops this window's round loop, and forgets its pets.
+function stopRounds(ws: PersonSocket): void {
+  if (ws.roundTimer) clearTimeout(ws.roundTimer);
+  ws.roundTimer = undefined;
+  ws.pets = undefined;
+  ws.homeAlert = undefined;
+}
+
+// Plans one round for this window, sends it, and schedules the next round.
+function runRoundFor(world: World, ws: PersonSocket): void {
+  ws.roundTimer = undefined;
+  if (!ws.roomId || !ws.accountId || !ws.screen) return;
+  const room = world.rooms.get(ws.roomId);
+  if (!room) return;
+
+  // Every client in the room is a pet. This window's own pet comes first, so it always gets a home.
+  // Overlays don't have pets.
+  const memberIds: string[] = [];
+  if (ws.userId) memberIds.push(ws.userId);
+  for (const member of room.members.values()) {
+    if (member.role !== 'overlay' && member.id !== ws.userId) memberIds.push(member.id);
+  }
+  const slots = homeSlots(world.db, ws.accountId);
+  // Warn this window when the room has more pets than the account has homes. Sent once, not every round.
+  const warning = homesShortMessage(memberIds.length, slots.length) || undefined;
+  if (warning !== ws.homeAlert) {
+    ws.homeAlert = warning;
+    if (warning) send(ws, { type: 'error', text: warning });
+  }
+  const pets = syncPets(ws.pets || [], memberIds, slots);
+  if (pets.length === 0) {
+    ws.pets = pets;
+    scheduleRound(world, ws, RETRY_MS);
+    return;
+  }
+
+  const { result } = planRound(world.db, ws.accountId, ws.screen, pets);
+  if (!result.ok || result.plan === null) {
+    // No plan this time: the pets stay where they are, and we try again soon.
+    ws.pets = pets;
+    scheduleRound(world, ws, RETRY_MS);
+    return;
+  }
+
+  // The round ran, so every pet is now at its destination.
+  ws.pets = advancePets(pets, result.destinations);
+  send(ws, {
+    type: 'round',
+    round: { tickMs: TICK_MS, endTick: result.endTick, routes: routesOf(result.plan) }
+  });
+  // The next round starts when the last pet arrives.
+  scheduleRound(world, ws, result.endTick * TICK_MS);
+}
+
+function scheduleRound(world: World, ws: PersonSocket, ms: number): void {
+  ws.roundTimer = setTimeout(function () { runRoundFor(world, ws); }, ms);
 }
 
 // Sends this window the account's saved homes.

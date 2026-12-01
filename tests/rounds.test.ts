@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGrid } from '../src/backend/planner/grid.js';
+import { buildGrid, isBlocked } from '../src/backend/planner/grid.js';
 import { advancePets, runRound, type HomeSpot, type RoundPet } from '../src/backend/planner/rounds.js';
 import { findFirstConflict } from '../src/backend/planner/conflicts.js';
 
@@ -55,12 +55,20 @@ test('routes end at each destination and never collide', function () {
   assert.equal(findFirstConflict(plan), null);
 });
 
-test('a pet cannot go home right after leaving it', function () {
+test('a pet with no home it can go to wanders until the round ends', function () {
   // Two homes only: the pet's own (slot 0) and the one it is at now (slot 1).
-  // It was away for one round, so it can't go back to slot 0 yet. Nothing is left.
+  // It was away for one round, so it can't go back to slot 0 yet. Nothing is left, so it wanders.
   const pets: RoundPet[] = [{ id: 'cat', ownSlot: 0, slot: 1, roundsAway: 1 }];
   const result = runRound(grid, pets, homes.slice(0, 2), budget, seeded(1));
-  assert.equal(result.ok, false);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.wanderers, ['cat']);
+  assert.equal(result.destinations.has('cat'), false);
+  // The round lasts the full budget, and the pet walks only free squares from its home.
+  assert.equal(result.endTick, budget.maxTick);
+  const route = result.plan!.get('cat')!;
+  assert.equal(route.length, budget.maxTick + 1);
+  assert.deepEqual(route[0], { col: 4, row: 0 });
+  for (const cell of route) assert.equal(isBlocked(grid, cell), false);
 });
 
 test('a pet can go back to its own home after two rounds away', function () {

@@ -2,22 +2,25 @@
 //
 // One round:
 //   1. Each pet picks a destination home, using the rules below.
-//   2. planAll routes all the pets from where they are to their destinations.
-//   3. If no plan is found, the round is skipped and the pets wait.
+//   2. A pet with no home it can reach wanders free squares until the round ends.
+//   3. planAll routes the pets that have a destination, from where they are to their homes.
+//   4. If no plan is found, the round is skipped and the pets wait.
 //
 // Rules for picking a destination:
 //   - Two pets can't pick the same home in one round.
 //   - A pet can't pick the home it is at now, since that's the one it just visited.
 //   - A pet can pick its own home only after it has been away for OWN_HOME_WAIT rounds.
+//   - A pet can only pick a home it can walk to through free squares (boxes may wall it off).
 
-import { isBlocked, type Grid } from './grid.js';
+import { cellKey, isBlocked, neighbors, type Grid } from './grid.js';
 import { planAll, type PlanBudget } from './cbs.js';
+import { wanderRoute } from './wander.js';
 import type { Cell, Pet, Plan } from './types.js';
 
 // Rounds a pet must be away before it can pick its own home again.
 export const OWN_HOME_WAIT = 2;
 
-// How many random picks to try in one round before giving up on it.
+// How many random picks to try in one round before settling for the best one.
 const PICK_TRIES = 20;
 
 // A home spot on the grid. `slot` identifies it, and `cell` is where it sits.
@@ -36,10 +39,10 @@ export interface RoundPet {
 
 export interface RoundResult {
   ok: boolean;                        // false means no plan: the pets wait this round
-  destinations: Map<string, number>;  // pet id -> slot it is heading to
+  destinations: Map<string, number>;  // pet id -> slot it is heading to (wanderers are not listed)
+  wanderers: string[];                // pet ids with no home to reach this round
   plan: Plan | null;
-  // The tick the round ends: the arrival tick of the last pet.
-  // Pets wait at their destinations until then.
+  // The tick the round ends: the arrival tick of the last pet, or the full budget if anyone wanders.
   endTick: number;
 }
 
@@ -62,47 +65,85 @@ function shuffled<T>(items: T[], rng: () => number): T[] {
   return copy;
 }
 
-// One try at picking a home for every pet. Returns null if some pet has no choice left.
+// Every free square a pet can walk to from this square.
+function reachableFrom(grid: Grid, start: Cell): Set<string> {
+  const seen = new Set<string>([cellKey(start)]);
+  const queue: Cell[] = [start];
+  for (let i = 0; i < queue.length; i++) {
+    const next = neighbors(grid, queue[i]);
+    for (let j = 0; j < next.length; j++) {
+      const key = cellKey(next[j]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      queue.push(next[j]);
+    }
+  }
+  return seen;
+}
+
+// The homes each pet picked, and the pets that have no home to go to.
+interface Picks {
+  destinations: Map<string, number>;
+  wanderers: string[];
+}
+
+// One try at picking a home for every pet.
 function tryPickDestinations(
   grid: Grid,
   pets: RoundPet[],
   homes: HomeSpot[],
+  reach: Map<string, Set<string>>,
   rng: () => number
-): Map<string, number> | null {
+): Picks {
   const taken = new Set<number>();
-  const picks = new Map<string, number>();
+  const destinations = new Map<string, number>();
+  const wanderers: string[] = [];
 
   for (const pet of shuffled(pets, rng)) {
+    const reachable = reach.get(pet.id) || new Set<string>();
     const options = homes.filter(function (home) {
       if (home.slot === pet.slot) return false;   // not the home it's at now
       if (taken.has(home.slot)) return false;     // not a home another pet has picked
       if (home.slot === pet.ownSlot && pet.roundsAway < OWN_HOME_WAIT) return false;
-      return !isBlocked(grid, home.cell);         // a box may cover the home
+      if (isBlocked(grid, home.cell)) return false;   // a box may cover the home
+      return reachable.has(cellKey(home.cell));       // a box may wall the home off
     });
-    if (options.length === 0) return null;
-
+    if (options.length === 0) {
+      wanderers.push(pet.id);
+      continue;
+    }
     const choice = options[Math.floor(rng() * options.length)];
     taken.add(choice.slot);
-    picks.set(pet.id, choice.slot);
+    destinations.set(pet.id, choice.slot);
   }
-  return picks;
+  return { destinations: destinations, wanderers: wanderers };
 }
 
-// Picks a destination for every pet. Tries a few times, since a random try can get stuck.
+// Picks a home for every pet. Tries a few times, since a random try can leave a pet without
+// a home. Keeps the try with the fewest wanderers.
 function pickDestinations(
   grid: Grid,
   pets: RoundPet[],
   homes: HomeSpot[],
+  cellOf: Map<number, Cell>,
   rng: () => number
-): Map<string, number> | null {
-  for (let attempt = 0; attempt < PICK_TRIES; attempt++) {
-    const picks = tryPickDestinations(grid, pets, homes, rng);
-    if (picks !== null) return picks;
+): Picks {
+  const reach = new Map<string, Set<string>>();
+  for (const pet of pets) {
+    const start = cellOf.get(pet.slot);
+    reach.set(pet.id, start ? reachableFrom(grid, start) : new Set<string>());
   }
-  return null;
+
+  let best: Picks | null = null;
+  for (let attempt = 0; attempt < PICK_TRIES; attempt++) {
+    const picks = tryPickDestinations(grid, pets, homes, reach, rng);
+    if (best === null || picks.wanderers.length < best.wanderers.length) best = picks;
+    if (best.wanderers.length === 0) break;
+  }
+  return best!;
 }
 
-// Runs one round: picks destinations, then plans every pet's route at once.
+// Runs one round: picks homes, plans the pets that have one, and sends the rest wandering.
 export function runRound(
   grid: Grid,
   pets: RoundPet[],
@@ -110,39 +151,60 @@ export function runRound(
   budget: PlanBudget,
   rng: () => number = Math.random
 ): RoundResult {
-  const destinations = pickDestinations(grid, pets, homes, rng);
-  if (destinations === null) return { ok: false, destinations: new Map(), plan: null, endTick: 0 };
-
   // Look up each home's cell by its slot.
   const cellOf = new Map<number, Cell>();
   for (const home of homes) {
     cellOf.set(home.slot, home.cell);
   }
 
-  const plannerPets: Pet[] = pets.map(function (pet) {
-    return {
-      id: pet.id,
-      start: cellOf.get(pet.slot)!,
-      goal: cellOf.get(destinations.get(pet.id)!)!,
-    };
-  });
+  const picks = pickDestinations(grid, pets, homes, cellOf, rng);
 
-  const plan = planAll(grid, plannerPets, budget);
-  if (plan === null) return { ok: false, destinations: destinations, plan: null, endTick: 0 };
+  // Only pets with a home are planned against the homes.
+  const plannerPets: Pet[] = pets
+    .filter(function (pet) { return picks.destinations.has(pet.id); })
+    .map(function (pet) {
+      return {
+        id: pet.id,
+        start: cellOf.get(pet.slot)!,
+        goal: cellOf.get(picks.destinations.get(pet.id)!)!,
+      };
+    });
 
-  // The round ends when the last pet arrives. Each route's last tick is its arrival tick.
+  const planned = planAll(grid, plannerPets, budget);
+  if (planned === null) {
+    return { ok: false, destinations: new Map(), wanderers: [], plan: null, endTick: 0 };
+  }
+
+  // Each wandering pet walks free squares for the whole budget, avoiding the routes already planned.
+  const plan: Plan = new Map(planned);
+  for (const id of picks.wanderers) {
+    const pet = pets.find(function (p) { return p.id === id; })!;
+    const start = cellOf.get(pet.slot);
+    if (!start) continue;
+    plan.set(id, wanderRoute(grid, start, plan, budget.maxTick, rng));
+  }
+
+  // The round ends when the last pet arrives. A wanderer's route runs the full budget.
   let endTick = 0;
   for (const route of plan.values()) {
     endTick = Math.max(endTick, route.length - 1);
   }
-  return { ok: true, destinations: destinations, plan: plan, endTick: endTick };
+  return {
+    ok: true,
+    destinations: picks.destinations,
+    wanderers: picks.wanderers,
+    plan: plan,
+    endTick: endTick,
+  };
 }
 
 // Moves each pet to the home it went to, and updates how long it has been away.
+// A pet that wandered has no destination, so it stays where it is.
 // Call this after a round that ran, to get the pets for the next round.
 export function advancePets(pets: RoundPet[], destinations: Map<string, number>): RoundPet[] {
   return pets.map(function (pet) {
-    const slot = destinations.get(pet.id)!;
+    const slot = destinations.get(pet.id);
+    if (slot === undefined) return { ...pet };
     const atOwnHome = slot === pet.ownSlot;
     return {
       id: pet.id,

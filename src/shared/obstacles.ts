@@ -102,3 +102,11 @@ export function resizeBox(box: Box, corner: Part, dx: number, dy: number, stageW
   }
   return { x: left, y: top, w: right - left, h: bottom - top };
 }
+
+// True if a rectangle at (x, y) with this size overlaps any box. Touching an edge is not overlapping.
+export function rectHitsBox(x: number, y: number, w: number, h: number, boxes: Box[]): boolean {
+  for (const box of boxes) {
+    if (x < box.x + box.w && x + w > box.x && y < box.y + box.h && y + h > box.y) return true;
+  }
+  return false;
+}
