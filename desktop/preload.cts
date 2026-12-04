@@ -7,5 +7,13 @@ contextBridge.exposeInMainWorld('overlayApp', {
   },
   toggleOverlay: function (): Promise<boolean> {
     return ipcRenderer.invoke('overlay:toggle');
+  },
+  setEditMode: function (mode: string): void {
+    ipcRenderer.send('overlay:edit', mode);
+  },
+  onEditMode: function (callback: (mode: string) => void): void {
+    ipcRenderer.on('overlay:mode', function (_event, mode: string) {
+      callback(mode);
+    });
   }
 });

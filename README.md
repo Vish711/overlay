@@ -13,7 +13,7 @@ With an account, your pets also go to one of six homes you place on your screen,
 - **Messages.** Type a line under your pet and send it to Everyone or to one person. The line also goes into the activity list.
 - **Hiding.** Hide my pet, or hide all pets.
 - **Overlay window.** `/overlay` is the full-screen pet layer, for a second monitor.
-- **Desktop app.** A room window, plus a clear overlay that stays above other apps.
+- **Desktop app.** A room window with the controls, plus a clear overlay that stays above other apps. To draw boxes or set homes, press the button in the room window, then draw on the whole screen and press **Done**.
 
 You can also use a pet without signing in. Then nothing is saved, and the pet wanders freely instead of following planned routes.
 

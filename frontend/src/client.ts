@@ -41,6 +41,8 @@ const chatLog = mustEl('chat-log');
 const statusDot = mustEl('status-dot');
 const statusText = mustEl('status');
 const clearBtn = mustEl('clear-pets');
+// True after Hide my pet, until the pet comes back.
+let petHidden = false;
 const hideAllBtn = mustEl('hide-all');
 const drawBtn = mustEl('draw-obstacles');
 const homesBtn = mustEl('set-homes');
@@ -378,6 +380,10 @@ function showPet(text: string): boolean {
 
 function choosePet(pet: Animal): void {
   chosen = pet;
+  if (petHidden) {
+    petHidden = false;
+    clearBtn.textContent = 'Hide my pet';
+  }
   markSelected();
   updateState({
     userId: myId,
@@ -605,7 +611,17 @@ lineInput.addEventListener('blur', function () { lineFocused = false; });
 
 clearBtn.addEventListener('click', function () {
   if (!requireRoom()) return;
+  if (petHidden) {
+    // Bring the pet back with the animal you already picked.
+    petHidden = false;
+    clearBtn.textContent = 'Hide my pet';
+    showPet('');
+    showNote('Your pet is back.');
+    return;
+  }
   sendJson({ type: 'remove', all: true });
+  petHidden = true;
+  clearBtn.textContent = 'Show my pet';
   showNote('Your pet is hidden.');
 });
 
@@ -617,6 +633,7 @@ hideAllBtn.addEventListener('click', function () {
 
 // Set homes mode: turn it on to drag the six home circles, and off when you are done.
 homesBtn.addEventListener('click', function () {
+  if (window.overlayApp) { pickDesktopEdit('homes'); return; }
   const turnOn = !stage.isHomesMode();
   stage.setHomesMode(turnOn);
   homesBtn.textContent = turnOn ? 'Done setting homes' : 'Set homes';
@@ -625,6 +642,7 @@ homesBtn.addEventListener('click', function () {
 
 // Drawing mode: turn it on to draw obstacles, and off when you are done.
 drawBtn.addEventListener('click', function () {
+  if (window.overlayApp) { pickDesktopEdit('draw'); return; }
   const turnOn = !stage.isDrawMode();
   stage.setDrawMode(turnOn);
   drawBtn.textContent = turnOn ? 'Done drawing' : 'Draw obstacles';
@@ -675,10 +693,32 @@ updateState({
 });
 
 // In the desktop app the overlay is already its own window, so the
-// "open the overlay" link becomes a button that hides or shows it.
+// "open the overlay" link becomes a button that hides or shows it. Drawing
+// and homes happen on the full-screen overlay, not in this small window, so
+// this window hides its own pet preview and asks the overlay to take the mouse.
 const desktop = window.overlayApp;
+let desktopMode: 'draw' | 'homes' | 'off' = 'off';
+
+function pickDesktopEdit(mode: 'draw' | 'homes'): void {
+  const control = window.overlayApp;
+  if (!control) return;
+  const next = desktopMode === mode ? 'off' : mode;
+  if (next !== 'off' && !myToken) {
+    showNote('Sign in to save your boxes and homes.');
+    return;
+  }
+  control.setEditMode(next);
+}
+
 if (desktop) {
+  document.documentElement.classList.add('desktop');
   const control = desktop;
+  // The main process sends the mode to both windows, so both buttons stay in step.
+  control.onEditMode(function (mode) {
+    desktopMode = mode;
+    drawBtn.textContent = mode === 'draw' ? 'Done drawing' : 'Draw obstacles';
+    homesBtn.textContent = mode === 'homes' ? 'Done setting homes' : 'Set homes';
+  });
   const link = mustEl('fullpage-link');
   const btn = document.createElement('button');
   btn.type = 'button';

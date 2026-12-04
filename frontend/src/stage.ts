@@ -184,6 +184,8 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
   window.addEventListener('mousedown', function (event) {
     if (event.button !== 0) return;
     if (onComposer(event)) return;
+    // Buttons (Done, Set homes, and so on) get their own click. Don't draw under them.
+    if (event.target instanceof Element && event.target.closest('button, input, select, textarea, a')) return;
     const point = localPoint(event);
     // In drawing mode, the mouse draws boxes. Pets are ignored.
     if (drawMode) {

@@ -140,6 +140,8 @@ export function createOverlayServer(options?: { store?: Store }): OverlayApp {
         return handleMessage(world, person, msg);
       }).catch(function (err) {
         console.error('Message failed:', err);
+        // Tell this window, so a failed step (for example, the database is unreachable) is not silent.
+        send(person, { type: 'error', text: 'The server could not finish that. Check the server terminal for the reason.' });
       });
     });
 
@@ -211,6 +213,11 @@ async function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): Pr
     return;
   }
   moveOverlay(world, ws, roomId);
+  // A signed-in overlay plans its own round for its own screen, like a room window does.
+  const screen = checkScreen(msg.screen);
+  if (screen) ws.screen = screen;
+  stopRounds(ws);
+  if (ws.accountId) startRounds(world, ws);
   send(ws, { type: 'watching', roomId: roomId });
   sendSnapshot(world, ws);
 }
@@ -425,7 +432,8 @@ async function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): 
 
 // Saves one of this account's home spots. An overlay can't change homes.
 async function handleHome(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
-  if (ws.role === 'overlay' || !ws.accountId) return;
+  // A signed-in overlay (desktop edit mode) saves the same way as the room page.
+  if (!ws.accountId) return;
   const accountId = ws.accountId;
   const home = checkHome(msg.home);
   if (!home) {
@@ -437,7 +445,8 @@ async function handleHome(world: World, ws: PersonSocket, msg: RoomMessage): Pro
 }
 
 async function handleBox(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
-  if (ws.role === 'overlay' || !ws.accountId) return;
+  // A signed-in overlay (desktop edit mode) saves the same way as the room page.
+  if (!ws.accountId) return;
   const accountId = ws.accountId;
   try {
     if (msg.type === 'box-add') {
@@ -510,9 +519,11 @@ async function runRoundFor(world: World, ws: PersonSocket): Promise<void> {
   // Every client in the room is a pet. This window's own pet comes first, so it always gets a home.
   // Overlays don't have pets.
   const memberIds: string[] = [];
-  if (ws.userId) memberIds.push(ws.userId);
+  // An overlay's own pet is its account's pet, not its overlay id.
+  const ownId = ws.role === 'overlay' ? ws.accountId : ws.userId;
+  if (ownId && (ws.role !== 'overlay' || room.members.has(ownId))) memberIds.push(ownId);
   for (const member of room.members.values()) {
-    if (member.role !== 'overlay' && member.id !== ws.userId) memberIds.push(member.id);
+    if (member.role !== 'overlay' && member.id !== ownId) memberIds.push(member.id);
   }
   const slots = await homeSlots(world.store, ws.accountId);
   if (gen !== ws.roundGen) return;   // the rounds were stopped while we waited

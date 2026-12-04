@@ -54,6 +54,21 @@
     a.back { right: 12px; }
     button.cover { left: 12px; }
     button.hide-all { left: 50%; transform: translateX(-50%); }
+    button.done-edit {
+      position: fixed;
+      z-index: 3;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 6px 14px;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      background: #21262d;
+      color: #e6edf3;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button.done-edit[hidden] { display: none; }
   </style>
 </head>
 <body>
@@ -61,6 +76,7 @@
   <div id="stage-note" class="stage-note"></div>
   <button id="fill-screen" class="cover" type="button">Cover the screen</button>
   <button id="hide-all" class="hide-all" type="button">Hide all pets</button>
+  <button id="done-edit" class="done-edit" type="button" hidden>Done</button>
   <a class="back" href="/">Back to the room</a>
   <script type="module" src="/js/overlay.js"></script>
 </body>
