@@ -1,7 +1,8 @@
 node_modules/
 dist/
-assets/pets/*.gif
 *.log
 data/
-secrets/motto-motto-cs1340-firebase-adminsdk-fbsvc-7c3fd16ce7.json
+secrets/
+*firebase-adminsdk*.json
 .env
+.DS_Store
