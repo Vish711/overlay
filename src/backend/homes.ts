@@ -1,10 +1,10 @@
-// Each account's home spots, saved in the database.
+// Each account's home spots, saved through the store.
 //
 // A home is a spot on the screen where a friend's pet lives. It's stored as
 // fractions of the screen (0 to 1), so it lands in the same place at any screen size.
 // Each account has six slots, numbered 0 to 5. Saving a slot replaces what was there.
 
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './store.js';
 
 export interface StoredHome {
   slot: number;
@@ -28,18 +28,11 @@ export function checkHome(value: unknown): StoredHome | null {
 }
 
 // All of an account's saved homes, in slot order. Empty slots are left out.
-export function listHomes(db: DatabaseSync, accountId: string): StoredHome[] {
-  const rows = db.prepare('SELECT slot, x, y FROM homes WHERE account_id = ? ORDER BY slot').all(accountId);
-  // Copy each row into a plain object, so it looks the same as any other object.
-  return rows.map(function (row) {
-    const r = row as unknown as StoredHome;
-    return { slot: r.slot, x: r.x, y: r.y };
-  });
+export function listHomes(store: Store, accountId: string): Promise<StoredHome[]> {
+  return store.listHomes(accountId);
 }
 
 // Saves a home in its slot, replacing whatever was there.
-export function setHome(db: DatabaseSync, accountId: string, home: StoredHome): void {
-  db.prepare('INSERT OR REPLACE INTO homes (account_id, slot, x, y) VALUES (?, ?, ?, ?)').run(
-    accountId, home.slot, home.x, home.y
-  );
+export function setHome(store: Store, accountId: string, home: StoredHome): Promise<void> {
+  return store.setHome(accountId, home);
 }

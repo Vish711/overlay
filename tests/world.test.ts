@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openDatabase } from '../src/backend/db.js';
+import { openMemoryStore } from './memory-store.js';
 import { createAccount } from '../src/backend/accounts.js';
 import { setHome } from '../src/backend/homes.js';
 import { checkScreen, homesShortMessage, planRound, syncPets } from '../src/backend/world.js';
@@ -33,13 +33,13 @@ test('a screen size must be a sensible number of pixels', function () {
 });
 
 test('planRound uses the account boxes and homes', async function () {
-  const db = openDatabase(':memory:');
+  const db = openMemoryStore();
   const ann = await createAccount(db, 'ann_world', 'long enough pass');
-  setHome(db, ann.id, { slot: 0, x: 0.1, y: 0.5 });
-  setHome(db, ann.id, { slot: 1, x: 0.85, y: 0.5 });
+  await setHome(db, ann.id, { slot: 0, x: 0.1, y: 0.5 });
+  await setHome(db, ann.id, { slot: 1, x: 0.85, y: 0.5 });
   const pets: RoundPet[] = [{ id: 'ann', ownSlot: 0, slot: 0, roundsAway: 0 }];
 
-  const { result, homes } = planRound(db, ann.id, { width: 200, height: 100 }, pets);
+  const { result, homes } = await planRound(db, ann.id, { width: 200, height: 100 }, pets);
   assert.equal(result.ok, true);
   // A 200 x 100 screen is 10 x 5 squares. The homes land on row 2.
   assert.deepEqual(homes.map(function (h) { return h.cell; }), [{ col: 1, row: 2 }, { col: 8, row: 2 }]);

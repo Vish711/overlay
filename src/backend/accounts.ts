@@ -5,7 +5,7 @@
 // and compares the two hashes.
 
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './store.js';
 
 export interface Account {
   id: string;
@@ -34,65 +34,59 @@ function hashPassword(password: string, salt: string): Promise<Buffer> {
 
 // Makes a new account. Throws an Error with a readable message if the
 // username or password is not allowed, or if the username is taken.
-export async function createAccount(db: DatabaseSync, username: string, password: string): Promise<Account> {
+export async function createAccount(store: Store, username: string, password: string): Promise<Account> {
   if (!USERNAME_PATTERN.test(username)) {
     throw new Error('Usernames are 3 to 20 letters, numbers, or underscores.');
   }
   if (password.length < MIN_PASSWORD) {
     throw new Error('Passwords need at least ' + MIN_PASSWORD + ' characters.');
   }
-  const taken = db.prepare('SELECT id FROM accounts WHERE username = ?').get(username);
-  if (taken) throw new Error('That username is taken.');
+  if (await store.findAccountByName(username)) throw new Error('That username is taken.');
 
   const id = randomUUID();
   const salt = randomBytes(16).toString('hex');
   const hash = await hashPassword(password, salt);
-  try {
-    db.prepare(
-      'INSERT INTO accounts (id, username, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(id, username, salt, hash.toString('hex'), Date.now());
-  } catch (err) {
-    // Two sign-ups with the same name at the same moment: the database refuses the second one.
-    if (String((err as Error).message).indexOf('UNIQUE') !== -1) {
-      throw new Error('That username is taken.');
-    }
-    throw err;
-  }
+  const saved = await store.insertAccount({
+    id: id,
+    username: username,
+    passwordSalt: salt,
+    passwordHash: hash.toString('hex'),
+    createdAt: Date.now()
+  });
+  // Two sign-ups with the same name at the same moment: the store refuses the second one.
+  if (!saved) throw new Error('That username is taken.');
   return { id: id, username: username };
 }
 
 // Checks the username and password. Returns the account, or null if either is wrong.
-export async function checkLogin(db: DatabaseSync, username: string, password: string): Promise<Account | null> {
-  const row = db.prepare(
-    'SELECT id, username, password_salt, password_hash FROM accounts WHERE username = ?'
-  ).get(username) as { id: string; username: string; password_salt: string; password_hash: string } | undefined;
+export async function checkLogin(store: Store, username: string, password: string): Promise<Account | null> {
+  const row = await store.findAccountByName(username);
   if (!row) {
     await hashPassword(password, DUMMY_SALT);
     return null;
   }
 
-  const hash = await hashPassword(password, row.password_salt);
-  const stored = Buffer.from(row.password_hash, 'hex');
+  const hash = await hashPassword(password, row.passwordSalt);
+  const stored = Buffer.from(row.passwordHash, 'hex');
   // timingSafeEqual takes time that does not depend on where the bytes differ.
   if (stored.length !== hash.length || !timingSafeEqual(stored, hash)) return null;
   return { id: row.id, username: row.username };
 }
 
 // Makes a sign-in token for an account. The browser keeps it and sends it when it joins.
-export function createSession(db: DatabaseSync, accountId: string): string {
+export async function createSession(store: Store, accountId: string): Promise<string> {
   const token = randomBytes(32).toString('hex');
-  db.prepare('INSERT INTO sessions (token, account_id, created_at) VALUES (?, ?, ?)').run(token, accountId, Date.now());
+  await store.insertSession(token, accountId, Date.now());
   return token;
 }
 
 // Turns a token back into the account it belongs to. Returns null for an
 // unknown token or one that has expired.
-export function accountForToken(db: DatabaseSync, token: string): Account | null {
+export async function accountForToken(store: Store, token: string): Promise<Account | null> {
   if (!token) return null;
-  const row = db.prepare(
-    'SELECT accounts.id AS id, accounts.username AS username, sessions.created_at AS created FROM sessions JOIN accounts ON accounts.id = sessions.account_id WHERE sessions.token = ?'
-  ).get(token) as { id: string; username: string; created: number } | undefined;
-  if (!row) return null;
-  if (row.created < Date.now() - SESSION_MS) return null;
-  return { id: row.id, username: row.username };
+  const session = await store.findSession(token);
+  if (!session) return null;
+  if (session.createdAt < Date.now() - SESSION_MS) return null;
+  const row = await store.findAccountById(session.accountId);
+  return row ? { id: row.id, username: row.username } : null;
 }

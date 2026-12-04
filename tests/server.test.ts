@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { WebSocket } from 'ws';
 import { createOverlayServer } from '../src/main/server.js';
+import { openMemoryStore } from './memory-store.js';
 import type { RoomMessage } from '../src/shared/types.js';
 
 // Each test file gets its own empty in-memory database.
-const app = createOverlayServer({ dbFile: ':memory:' });
+const app = createOverlayServer({ store: openMemoryStore() });
 let port = 0;
 
 interface Inbox {
