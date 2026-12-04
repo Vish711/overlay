@@ -64,6 +64,7 @@ interface PersonSocket extends WebSocket {
   pets?: RoundPet[];
   // The timer that starts the next round.
   roundTimer?: ReturnType<typeof setTimeout>;
+  roundGen?: number;   // bumped when rounds stop, so a round still in progress can tell it is stale
   // The last home warning sent to this window, so it isn't repeated every round.
   homeAlert?: string;
 }
@@ -481,11 +482,12 @@ function untrackSocket(world: World, ws: PersonSocket): void {
 // Starts this window's round loop. Does nothing if it's already running.
 function startRounds(world: World, ws: PersonSocket): void {
   if (ws.roundTimer) return;
-  runRoundFor(world, ws);
+  runRoundSafely(world, ws);
 }
 
 // Stops this window's round loop, and forgets its pets.
 function stopRounds(ws: PersonSocket): void {
+  ws.roundGen = (ws.roundGen || 0) + 1;
   if (ws.roundTimer) clearTimeout(ws.roundTimer);
   ws.roundTimer = undefined;
   ws.pets = undefined;
@@ -493,8 +495,9 @@ function stopRounds(ws: PersonSocket): void {
 }
 
 // Plans one round for this window, sends it, and schedules the next round.
-function runRoundFor(world: World, ws: PersonSocket): void {
+async function runRoundFor(world: World, ws: PersonSocket): Promise<void> {
   ws.roundTimer = undefined;
+  const gen = ws.roundGen;
   if (!ws.roomId || !ws.accountId || !ws.screen) return;
   const room = world.rooms.get(ws.roomId);
   if (!room) return;
@@ -506,7 +509,8 @@ function runRoundFor(world: World, ws: PersonSocket): void {
   for (const member of room.members.values()) {
     if (member.role !== 'overlay' && member.id !== ws.userId) memberIds.push(member.id);
   }
-  const slots = homeSlots(world.db, ws.accountId);
+  const slots = await homeSlots(world.db, ws.accountId);
+  if (gen !== ws.roundGen) return;   // the rounds were stopped while we waited
   // Warn this window when the room has more pets than the account has homes. Sent once, not every round.
   const warning = homesShortMessage(memberIds.length, slots.length) || undefined;
   if (warning !== ws.homeAlert) {
@@ -520,7 +524,8 @@ function runRoundFor(world: World, ws: PersonSocket): void {
     return;
   }
 
-  const { result } = planRound(world.db, ws.accountId, ws.screen, pets);
+  const { result } = await planRound(world.db, ws.accountId, ws.screen, pets);
+  if (gen !== ws.roundGen) return;
   if (!result.ok || result.plan === null) {
     // No plan this time: the pets stay where they are, and we try again soon.
     ws.pets = pets;
@@ -539,7 +544,15 @@ function runRoundFor(world: World, ws: PersonSocket): void {
 }
 
 function scheduleRound(world: World, ws: PersonSocket, ms: number): void {
-  ws.roundTimer = setTimeout(function () { runRoundFor(world, ws); }, ms);
+  ws.roundTimer = setTimeout(function () { runRoundSafely(world, ws); }, ms);
+}
+
+// Runs one round. If planning fails, tries again soon, so the loop keeps going.
+function runRoundSafely(world: World, ws: PersonSocket): void {
+  const gen = ws.roundGen;
+  runRoundFor(world, ws).catch(function () {
+    if (gen === ws.roundGen) scheduleRound(world, ws, RETRY_MS);
+  });
 }
 
 // Sends this window the account's saved homes.

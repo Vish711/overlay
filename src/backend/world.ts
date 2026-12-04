@@ -39,8 +39,9 @@ export function checkScreen(value: unknown): Screen | null {
 }
 
 // The home slots an account has saved, in order.
-export function homeSlots(db: DatabaseSync, accountId: string): number[] {
-  return listHomes(db, accountId).map(function (home) { return home.slot; });
+export async function homeSlots(db: DatabaseSync, accountId: string): Promise<number[]> {
+  const homes = await listHomes(db, accountId);
+  return homes.map(function (home) { return home.slot; });
 }
 
 // Updates the pets for a new round. Pets already in the room keep their place.
@@ -62,14 +63,16 @@ export function syncPets(previous: RoundPet[], memberIds: string[], slots: numbe
 
 // Plans the next round for one window, against its account's boxes and homes.
 // Also returns the grid and homes, so the caller can draw the result.
-export function planRound(
+export async function planRound(
   db: DatabaseSync,
   accountId: string,
   screen: Screen,
   pets: RoundPet[]
-): { grid: Grid; homes: HomeSpot[]; result: RoundResult } {
-  const grid = buildGrid(screen.width, screen.height, listBoxes(db, accountId));
-  const homes: HomeSpot[] = listHomes(db, accountId).map(function (home) {
+): Promise<{ grid: Grid; homes: HomeSpot[]; result: RoundResult }> {
+  const boxes = await listBoxes(db, accountId);
+  const grid = buildGrid(screen.width, screen.height, boxes);
+  const savedHomes = await listHomes(db, accountId);
+  const homes: HomeSpot[] = savedHomes.map(function (home) {
     return { slot: home.slot, cell: homeCell(grid, home.x, home.y) };
   });
   const result = runRound(grid, pets, homes, ROUND_BUDGET);
