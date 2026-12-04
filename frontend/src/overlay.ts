@@ -155,6 +155,9 @@ function connect(): void {
     } catch (err) {
       return;
     }
+    // The server sends the account's homes after every change. The stage needs them
+    // to keep a dropped home where it was dropped.
+    if (msg.type === 'homes') view.setHomes(msg.homes || []);
     view.apply(msg);
   };
   socket.onclose = function () {

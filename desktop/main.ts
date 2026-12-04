@@ -99,6 +99,10 @@ ipcMain.on('overlay:edit', function (event, mode) {
   if (sender !== roomWin.webContents && sender !== overlayWin.webContents) return;
   if (mode !== 'draw' && mode !== 'homes' && mode !== 'off') return;
   overlayWin.setIgnoreMouseEvents(mode === 'off', { forward: true });
+  // While a mode is on, the full-screen overlay sits over the room window and would take
+  // its clicks. Lift the room window above the overlay so its own buttons still work.
+  roomWin.setAlwaysOnTop(mode !== 'off', 'screen-saver', 1);
+  if (mode !== 'off') roomWin.moveTop();
   overlayWin.webContents.send('overlay:mode', mode);
   roomWin.webContents.send('overlay:mode', mode);
 });
