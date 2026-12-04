@@ -1,0 +1,23 @@
+{
+  "name": "overlay-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.preload.json",
+    "start": "npm --prefix ../frontend run build && npm --prefix ../backend run build && npm run build && electron ."
+  },
+  "dependencies": {
+    "overlay-backend": "file:../backend"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.8.0"
+  }
+}
