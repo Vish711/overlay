@@ -5,7 +5,7 @@
 // your pet starts where you dropped it. Dragging here writes that spot
 // back, and the room page moves to match.
 
-import { attach } from './stage.js';
+import { attach, type BoxChange } from './stage.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
 
@@ -24,6 +24,9 @@ if (window.overlayApp) {
 
 const canvas = mustEl('overlay') as HTMLCanvasElement;
 const hideAllBtn = mustEl('hide-all');
+const doneBtn = mustEl('done-edit');
+// True while the desktop app has drawing or homes on, so the window takes the mouse.
+let editing = false;
 
 const view = attach(canvas, {
   note: mustEl('stage-note'),
@@ -45,7 +48,9 @@ const view = attach(canvas, {
   onRemove: function (pet: Pet) {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify({ type: 'remove', id: pet.id }));
-  }
+  },
+  onBoxChange: sendBoxChange,
+  onHomeChange: sendHomeChange
 });
 
 // Desktop app: the window lets clicks through to the apps underneath,
@@ -56,7 +61,21 @@ if (desktop) {
   const control = desktop;
   let holding = false;
 
+  // Drawing and homes need the whole screen, so the main process has already
+  // stopped the click-through. Turn the edit modes on here and off again.
+  control.onEditMode(function (mode) {
+    editing = mode !== 'off';
+    view.setDrawMode(mode === 'draw');
+    view.setHomesMode(mode === 'homes');
+    doneBtn.hidden = !editing;
+    doneBtn.textContent = mode === 'draw' ? 'Done drawing' : 'Done setting homes';
+  });
+  doneBtn.addEventListener('click', function () {
+    control.setEditMode('off');
+  });
+
   const check = function (event: MouseEvent): void {
+    if (editing) return;
     const holds = view.holdsPointer(event);
     if (holds === holding) return;
     holding = holds;
@@ -67,6 +86,34 @@ if (desktop) {
   // The stage's own mouseup listener runs first and ends the drag, so
   // this sees the pointer as it is after the drop.
   window.addEventListener('mouseup', check);
+}
+
+function sendJson(msg: object): void {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify(msg));
+}
+
+// Boxes and homes are saved to the signed-in account, the same way the room page saves them.
+function sendHomeChange(home: { slot: number; x: number; y: number }): void {
+  const state = loadState();
+  if (!state || !state.token) return;
+  sendJson({ type: 'home-set', home: home });
+}
+
+function sendBoxChange(change: BoxChange): void {
+  const state = loadState();
+  if (!state || !state.token) return;
+  if (change.type === 'add') {
+    sendJson({ type: 'box-add', box: boxShape(change.box) });
+  } else if (change.type === 'update') {
+    sendJson({ type: 'box-update', id: change.box.id, box: boxShape(change.box) });
+  } else {
+    sendJson({ type: 'box-remove', id: change.id });
+  }
+}
+
+function boxShape(box: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number } {
+  return { x: box.x, y: box.y, w: box.w, h: box.h };
 }
 
 function moveSavedPet(userId: string, x: number, y: number): void {
@@ -94,7 +141,12 @@ function connect(): void {
   socket.onopen = function () {
     if (!socket) return;
     const saved = loadState();
-    socket.send(JSON.stringify({ type: 'join', role: 'overlay', token: saved ? saved.token : '' }));
+    socket.send(JSON.stringify({
+      type: 'join',
+      role: 'overlay',
+      token: saved ? saved.token : '',
+      screen: { width: window.innerWidth, height: window.innerHeight }
+    }));
   };
   socket.onmessage = function (event) {
     let msg: RoomMessage;

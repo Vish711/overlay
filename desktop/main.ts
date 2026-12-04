@@ -9,6 +9,20 @@ import { fileURLToPath } from 'node:url';
 import { start, DEFAULT_PORT } from 'overlay-backend/server';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+
+// The server reads its settings (the Firestore key path) from backend/.env.
+// `make run` loads that file itself, but the Electron process does not, so load it here.
+const backendDir = path.resolve(here, '..', '..', 'backend');
+try {
+  process.loadEnvFile(path.join(backendDir, '.env'));
+} catch {
+  // No .env file: the server will fail later with a clear Firestore error.
+}
+// A relative key path in .env is relative to backend/, not to wherever Electron started.
+const keyPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+if (keyPath && !path.isAbsolute(keyPath)) {
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = path.resolve(backendDir, keyPath);
+}
 const ROOM_URL = 'http://localhost:' + DEFAULT_PORT + '/';
 
 let roomWin: BrowserWindow | null = null;
@@ -74,6 +88,19 @@ ipcMain.on('overlay:click-through', function (event, on) {
   if (!overlayWin || event.sender !== overlayWin.webContents) return;
   if (typeof on !== 'boolean') return;
   overlayWin.setIgnoreMouseEvents(on, { forward: true });
+});
+
+// Drawing and homes need the mouse over the whole screen, so the overlay stops
+// letting clicks through while a mode is on. Both windows get the new mode, so
+// the room window's buttons and the overlay's Done button stay in step.
+ipcMain.on('overlay:edit', function (event, mode) {
+  if (!overlayWin || !roomWin) return;
+  const sender = event.sender;
+  if (sender !== roomWin.webContents && sender !== overlayWin.webContents) return;
+  if (mode !== 'draw' && mode !== 'homes' && mode !== 'off') return;
+  overlayWin.setIgnoreMouseEvents(mode === 'off', { forward: true });
+  overlayWin.webContents.send('overlay:mode', mode);
+  roomWin.webContents.send('overlay:mode', mode);
 });
 
 ipcMain.handle('overlay:toggle', function (event) {

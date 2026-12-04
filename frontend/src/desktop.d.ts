@@ -6,6 +6,8 @@ interface OverlayApp {
   isDesktop: true;
   setClickThrough: (on: boolean) => void;
   toggleOverlay: () => Promise<boolean>;
+  setEditMode: (mode: 'draw' | 'homes' | 'off') => void;
+  onEditMode: (callback: (mode: 'draw' | 'homes' | 'off') => void) => void;
 }
 
 declare global {
