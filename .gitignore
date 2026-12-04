@@ -3,3 +3,5 @@ dist/
 assets/pets/*.gif
 *.log
 data/
+secrets/motto-motto-cs1340-firebase-adminsdk-fbsvc-7c3fd16ce7.json
+.env

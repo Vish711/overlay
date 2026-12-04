@@ -9,11 +9,12 @@
   },
   "scripts": {
     "build": "tsc && tsc -p tsconfig.preload.json",
-    "start": "tsc && node dist/src/main/index.js",
+    "start": "tsc && node --env-file-if-exists=.env dist/src/main/index.js",
     "test": "tsc && node --test \"dist/tests/*.test.js\"",
     "electron:start": "npm run build && electron ."
   },
   "dependencies": {
+    "firebase-admin": "^14.5.1",
     "heap-js": "^4.0.0",
     "ws": "^8.18.0"
   },

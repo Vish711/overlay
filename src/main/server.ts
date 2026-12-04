@@ -21,9 +21,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../shared/actions.js';
-import type { DatabaseSync } from 'node:sqlite';
 import type { PetNote, RoomMessage } from '../shared/types.js';
-import { openDatabase } from '../backend/db.js';
+import { openSqliteStore } from '../backend/sqlite-store.js';
+import { openFirestoreStore } from '../backend/firestore-store.js';
+import type { Store } from '../backend/store.js';
 import { createAccount, checkLogin, createSession, accountForToken } from '../backend/accounts.js';
 import { checkBox, listBoxes, addBox, updateBox, removeBox, clearBoxes } from '../backend/boxes.js';
 import { checkHome, listHomes, setHome } from '../backend/homes.js';
@@ -89,8 +90,8 @@ interface Room {
 interface World {
   rooms: Map<string, Room>;
   overlays: Set<PersonSocket>;
-  // Saved accounts and boxes.
-  db: DatabaseSync;
+  // Saved accounts, sign-in tokens, boxes, and homes.
+  store: Store;
   // Every open window of each account, so a box change reaches all of them.
   accountSockets: Map<string, Set<PersonSocket>>;
 }
@@ -101,14 +102,20 @@ export interface OverlayApp {
   world: World;
 }
 
-// options.dbFile is where accounts and boxes are saved. Tests pass ':memory:'.
-export function createOverlayServer(options?: { dbFile?: string }): OverlayApp {
+// Storage: STORAGE=firestore uses Firestore. Otherwise a SQLite file is used.
+// Tests pass their own store, so no file is needed.
+function chooseStore(dbFile: string): Store {
+  if (process.env.STORAGE === 'firestore') return openFirestoreStore();
+  return openSqliteStore(dbFile);
+}
+
+export function createOverlayServer(options?: { dbFile?: string; store?: Store }): OverlayApp {
   const dbFile = options && options.dbFile ? options.dbFile : DATA_FILE;
   if (dbFile !== ':memory:') fs.mkdirSync(path.dirname(dbFile), { recursive: true });
   const world: World = {
     rooms: new Map(),
     overlays: new Set(),
-    db: openDatabase(dbFile),
+    store: options && options.store ? options.store : chooseStore(dbFile),
     accountSockets: new Map()
   };
 
@@ -127,6 +134,9 @@ export function createOverlayServer(options?: { dbFile?: string }): OverlayApp {
     person.joinedAt = 0;
     person.accountId = null;
 
+    // One window's messages run one at a time, in the order they arrived.
+    // A sign-in must finish before the home or box messages that follow it.
+    let queue: Promise<void> = Promise.resolve();
     person.on('message', function (data) {
       let msg: RoomMessage;
       try {
@@ -135,7 +145,11 @@ export function createOverlayServer(options?: { dbFile?: string }): OverlayApp {
         return;
       }
       if (!msg || typeof msg.type !== 'string') return;
-      handleMessage(world, person, msg);
+      queue = queue.then(function () {
+        return handleMessage(world, person, msg);
+      }).catch(function (err) {
+        console.error('Message failed:', err);
+      });
     });
 
     person.on('close', function () {
@@ -148,10 +162,10 @@ export function createOverlayServer(options?: { dbFile?: string }): OverlayApp {
   return { server: server, wss: wss, world: world };
 }
 
-function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): void {
+async function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   if (msg.type === 'join') {
-    if (msg.role === 'overlay') joinOverlay(world, ws, msg);
-    else joinClient(world, ws, msg);
+    if (msg.role === 'overlay') await joinOverlay(world, ws, msg);
+    else await joinClient(world, ws, msg);
     return;
   }
   if (msg.type === 'leave') {
@@ -160,15 +174,15 @@ function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): void {
   }
   // The browser tells the server who is signed in, so boxes load without a room.
   if (msg.type === 'account') {
-    handleAccount(world, ws, msg);
+    await handleAccount(world, ws, msg);
     return;
   }
   if (msg.type === 'home-set') {
-    handleHome(world, ws, msg);
+    await handleHome(world, ws, msg);
     return;
   }
   if (msg.type === 'box-add' || msg.type === 'box-update' || msg.type === 'box-remove' || msg.type === 'box-clear') {
-    handleBox(world, ws, msg);
+    await handleBox(world, ws, msg);
     return;
   }
   if (msg.type === 'pet') {
@@ -185,18 +199,18 @@ function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): void {
   }
 }
 
-function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): void {
+async function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   world.overlays.add(ws);
   ws.role = 'overlay';
   ws.userName = 'overlay';
   if (!ws.userId) ws.userId = 'overlay-' + shortId();
 
   // An overlay that sends a sign-in token also gets that account's boxes.
-  const account = accountForToken(world.db, String(msg.token || ''));
+  const account = await accountForToken(world.store, String(msg.token || ''));
   if (account) {
     setAccount(world, ws, account.id);
-    sendBoxes(world, ws);
-    sendHomes(world, ws);
+    await sendBoxes(world, ws);
+    await sendHomes(world, ws);
   }
 
   const requested = cleanRoomId(msg.roomId);
@@ -210,9 +224,9 @@ function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): void {
   sendSnapshot(world, ws);
 }
 
-function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): void {
+async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   // A person must sign in first. The token says which account this window belongs to.
-  const account = accountForToken(world.db, String(msg.token || ''));
+  const account = await accountForToken(world.store, String(msg.token || ''));
   if (!account) {
     send(ws, { type: 'error', text: 'Sign in before you join a room.' });
     return;
@@ -248,8 +262,8 @@ function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): void {
   broadcastPresence(world, roomId);
   attachOverlays(world, ws.ip, roomId);
   sendSnapshot(world, ws);
-  sendBoxes(world, ws);
-  sendHomes(world, ws);
+  await sendBoxes(world, ws);
+  await sendHomes(world, ws);
   // A new join starts the pets fresh for this room.
   stopRounds(ws);
   startRounds(world, ws);
@@ -397,21 +411,21 @@ function handleRemove(world: World, ws: PersonSocket, msg: RoomMessage): void {
 // Ties this window to a signed-in person, whether or not it is in a room.
 // Boxes belong to the person, so this is all it takes to see and draw them.
 // An empty token signs the window out of the account.
-function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): void {
+async function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   const token = String(msg.token || '');
   if (!token) {
     stopRounds(ws);
     untrackSocket(world, ws);
     return;
   }
-  const account = accountForToken(world.db, token);
+  const account = await accountForToken(world.store, token);
   if (!account) {
     send(ws, { type: 'error', text: 'Sign in again.' });
     return;
   }
   setAccount(world, ws, account.id);
-  sendBoxes(world, ws);
-  sendHomes(world, ws);
+  await sendBoxes(world, ws);
+  await sendHomes(world, ws);
   // The window's size, in pixels. Boxes and homes are planned against it.
   const screen = checkScreen(msg.screen);
   if (screen) ws.screen = screen;
@@ -419,7 +433,7 @@ function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): void {
 }
 
 // Saves one of this account's home spots. An overlay can't change homes.
-function handleHome(world: World, ws: PersonSocket, msg: RoomMessage): void {
+async function handleHome(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   if (ws.role === 'overlay' || !ws.accountId) return;
   const accountId = ws.accountId;
   const home = checkHome(msg.home);
@@ -427,34 +441,34 @@ function handleHome(world: World, ws: PersonSocket, msg: RoomMessage): void {
     send(ws, { type: 'error', text: 'That home is not valid.' });
     return;
   }
-  setHome(world.db, accountId, home);
-  sendHomesToAccount(world, accountId);
+  await setHome(world.store, accountId, home);
+  await sendHomesToAccount(world, accountId);
 }
 
-function handleBox(world: World, ws: PersonSocket, msg: RoomMessage): void {
+async function handleBox(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   if (ws.role === 'overlay' || !ws.accountId) return;
   const accountId = ws.accountId;
   try {
     if (msg.type === 'box-add') {
       const box = checkBox(msg.box);
       if (!box) throw new Error('That box is not valid.');
-      addBox(world.db, accountId, box);
+      await addBox(world.store, accountId, box);
     } else if (msg.type === 'box-update') {
       const box = checkBox(msg.box);
-      const changed = box !== null && updateBox(world.db, accountId, {
+      const changed = box !== null && await updateBox(world.store, accountId, {
         id: String(msg.id || ''), x: box.x, y: box.y, w: box.w, h: box.h
       });
       if (!changed) throw new Error('That box is not valid.');
     } else if (msg.type === 'box-remove') {
-      removeBox(world.db, accountId, String(msg.id || ''));
+      await removeBox(world.store, accountId, String(msg.id || ''));
     } else if (msg.type === 'box-clear') {
-      clearBoxes(world.db, accountId);
+      await clearBoxes(world.store, accountId);
     }
   } catch (err) {
     send(ws, { type: 'error', text: (err as Error).message });
     return;
   }
-  sendBoxesToAccount(world, accountId);
+  await sendBoxesToAccount(world, accountId);
 }
 
 // Records which account a window belongs to.
@@ -509,7 +523,7 @@ async function runRoundFor(world: World, ws: PersonSocket): Promise<void> {
   for (const member of room.members.values()) {
     if (member.role !== 'overlay' && member.id !== ws.userId) memberIds.push(member.id);
   }
-  const slots = await homeSlots(world.db, ws.accountId);
+  const slots = await homeSlots(world.store, ws.accountId);
   if (gen !== ws.roundGen) return;   // the rounds were stopped while we waited
   // Warn this window when the room has more pets than the account has homes. Sent once, not every round.
   const warning = homesShortMessage(memberIds.length, slots.length) || undefined;
@@ -524,7 +538,7 @@ async function runRoundFor(world: World, ws: PersonSocket): Promise<void> {
     return;
   }
 
-  const { result } = await planRound(world.db, ws.accountId, ws.screen, pets);
+  const { result } = await planRound(world.store, ws.accountId, ws.screen, pets);
   if (gen !== ws.roundGen) return;
   if (!result.ok || result.plan === null) {
     // No plan this time: the pets stay where they are, and we try again soon.
@@ -556,30 +570,30 @@ function runRoundSafely(world: World, ws: PersonSocket): void {
 }
 
 // Sends this window the account's saved homes.
-function sendHomes(world: World, ws: PersonSocket): void {
+async function sendHomes(world: World, ws: PersonSocket): Promise<void> {
   if (!ws.accountId) return;
-  send(ws, { type: 'homes', homes: listHomes(world.db, ws.accountId) });
+  send(ws, { type: 'homes', homes: await listHomes(world.store, ws.accountId) });
 }
 
 // Sends the account's homes to every window that account has open.
-function sendHomesToAccount(world: World, accountId: string): void {
+async function sendHomesToAccount(world: World, accountId: string): Promise<void> {
   const sockets = world.accountSockets.get(accountId);
   if (!sockets) return;
-  const data = JSON.stringify({ type: 'homes', homes: listHomes(world.db, accountId) });
+  const data = JSON.stringify({ type: 'homes', homes: await listHomes(world.store, accountId) });
   for (const ws of sockets) {
     if (ws.readyState === WebSocket.OPEN) ws.send(data);
   }
 }
 
-function sendBoxes(world: World, ws: PersonSocket): void {
+async function sendBoxes(world: World, ws: PersonSocket): Promise<void> {
   if (!ws.accountId) return;
-  send(ws, { type: 'boxes', boxes: listBoxes(world.db, ws.accountId) });
+  send(ws, { type: 'boxes', boxes: await listBoxes(world.store, ws.accountId) });
 }
 
-function sendBoxesToAccount(world: World, accountId: string): void {
+async function sendBoxesToAccount(world: World, accountId: string): Promise<void> {
   const sockets = world.accountSockets.get(accountId);
   if (!sockets) return;
-  const data = JSON.stringify({ type: 'boxes', boxes: listBoxes(world.db, accountId) });
+  const data = JSON.stringify({ type: 'boxes', boxes: await listBoxes(world.store, accountId) });
   for (const ws of sockets) {
     if (ws.readyState === WebSocket.OPEN) ws.send(data);
   }
@@ -598,16 +612,16 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, w
   const password = typeof body.password === 'string' ? body.password : '';
   try {
     if (url === '/api/signup') {
-      const account = await createAccount(world.db, username, password);
-      sendJson(res, 200, { token: createSession(world.db, account.id), userId: account.id, username: account.username });
+      const account = await createAccount(world.store, username, password);
+      sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
       return;
     }
-    const account = await checkLogin(world.db, username, password);
+    const account = await checkLogin(world.store, username, password);
     if (!account) {
       sendJson(res, 401, { error: 'Wrong username or password.' });
       return;
     }
-    sendJson(res, 200, { token: createSession(world.db, account.id), userId: account.id, username: account.username });
+    sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
   } catch (err) {
     sendJson(res, 400, { error: (err as Error).message });
   }

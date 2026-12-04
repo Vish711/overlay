@@ -1,0 +1,38 @@
+// The storage interface. The server talks to this, and never to SQLite or Firestore directly.
+// Two versions exist:
+//   sqlite-store.ts     a local SQLite file (or memory, for tests)
+//   firestore-store.ts  Google Firestore, used in the cloud
+
+import type { StoredBox } from './boxes.js';
+import type { StoredHome } from './homes.js';
+
+// An account as saved. The password itself is never saved: only a random salt and a scrypt hash.
+export interface AccountRecord {
+  id: string;
+  username: string;
+  passwordSalt: string;
+  passwordHash: string;
+  createdAt: number;
+}
+
+export interface Store {
+  // Finds an account by its username. Capital letters do not matter.
+  findAccountByName(username: string): Promise<AccountRecord | null>;
+  findAccountById(id: string): Promise<AccountRecord | null>;
+  // Saves a new account. Returns false if the username is already taken.
+  insertAccount(account: AccountRecord): Promise<boolean>;
+
+  insertSession(token: string, accountId: string, createdAt: number): Promise<void>;
+  findSession(token: string): Promise<{ accountId: string; createdAt: number } | null>;
+
+  listBoxes(accountId: string): Promise<StoredBox[]>;
+  insertBox(accountId: string, box: StoredBox): Promise<void>;
+  // Returns false if nothing changed, which also happens when this account does not own the box.
+  updateBox(accountId: string, box: StoredBox): Promise<boolean>;
+  removeBox(accountId: string, boxId: string): Promise<boolean>;
+  clearBoxes(accountId: string): Promise<void>;
+
+  listHomes(accountId: string): Promise<StoredHome[]>;
+  // Saves a home in its slot, replacing whatever was there.
+  setHome(accountId: string, home: StoredHome): Promise<void>;
+}

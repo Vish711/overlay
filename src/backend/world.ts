@@ -5,7 +5,7 @@
 //   - Each pet gets one of the account's home slots: the first free one, in order.
 //   - Boxes and homes come from the account. The screen size comes from the window.
 
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './store.js';
 import { listBoxes } from './boxes.js';
 import { listHomes } from './homes.js';
 import { buildGrid, type Grid } from './planner/grid.js';
@@ -39,8 +39,8 @@ export function checkScreen(value: unknown): Screen | null {
 }
 
 // The home slots an account has saved, in order.
-export async function homeSlots(db: DatabaseSync, accountId: string): Promise<number[]> {
-  const homes = await listHomes(db, accountId);
+export async function homeSlots(store: Store, accountId: string): Promise<number[]> {
+  const homes = await listHomes(store, accountId);
   return homes.map(function (home) { return home.slot; });
 }
 
@@ -64,14 +64,14 @@ export function syncPets(previous: RoundPet[], memberIds: string[], slots: numbe
 // Plans the next round for one window, against its account's boxes and homes.
 // Also returns the grid and homes, so the caller can draw the result.
 export async function planRound(
-  db: DatabaseSync,
+  store: Store,
   accountId: string,
   screen: Screen,
   pets: RoundPet[]
 ): Promise<{ grid: Grid; homes: HomeSpot[]; result: RoundResult }> {
-  const boxes = await listBoxes(db, accountId);
+  const boxes = await listBoxes(store, accountId);
   const grid = buildGrid(screen.width, screen.height, boxes);
-  const savedHomes = await listHomes(db, accountId);
+  const savedHomes = await listHomes(store, accountId);
   const homes: HomeSpot[] = savedHomes.map(function (home) {
     return { slot: home.slot, cell: homeCell(grid, home.x, home.y) };
   });
