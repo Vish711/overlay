@@ -1,7 +1,11 @@
-// Desktop app. Starts the room server inside this process, then opens two
-// windows from it: the room page, and a clear full-screen overlay that
-// floats above other apps. Pet messages still go through the server's
-// WebSocket, the same as in a browser. IPC here is only window control.
+// Desktop app. Opens two windows from the room server: the room page, and a
+// clear full-screen overlay that floats above other apps. Pet messages go
+// through the server's WebSocket, the same as in a browser. IPC here is only
+// window control.
+//
+// Which server: the hosted one on Fly.io by default, so people on different
+// networks share rooms. OVERLAY_SERVER_URL=local starts the server inside this
+// process instead (offline development), and any other URL uses that server.
 
 import { app, BrowserWindow, dialog, ipcMain, screen } from 'electron';
 import path from 'node:path';
@@ -10,7 +14,7 @@ import { start, DEFAULT_PORT } from 'overlay-backend/server';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-// The server reads its settings (the Firestore key path) from backend/.env.
+// A local server reads its settings (the Firestore key path) from backend/.env.
 // `make run` loads that file itself, but the Electron process does not, so load it here.
 const backendDir = path.resolve(here, '..', '..', 'backend');
 try {
@@ -23,7 +27,11 @@ const keyPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
 if (keyPath && !path.isAbsolute(keyPath)) {
   process.env.GOOGLE_APPLICATION_CREDENTIALS = path.resolve(backendDir, keyPath);
 }
-const ROOM_URL = 'http://localhost:' + DEFAULT_PORT + '/';
+// The hosted server. Keep in step with `app` in fly.toml (https://<app>.fly.dev).
+const HOSTED_URL = 'https://overlay-pets.fly.dev';
+const SERVER = (process.env.OVERLAY_SERVER_URL || HOSTED_URL).trim().replace(/\/+$/, '');
+const LOCAL = SERVER === 'local';
+const ROOM_URL = LOCAL ? 'http://localhost:' + DEFAULT_PORT + '/' : SERVER + '/';
 
 let roomWin: BrowserWindow | null = null;
 let overlayWin: BrowserWindow | null = null;
@@ -40,6 +48,13 @@ function windowPrefs(): Electron.WebPreferences {
 function openRoomWindow(): void {
   roomWin = new BrowserWindow({ width: 520, height: 900, webPreferences: windowPrefs() });
   roomWin.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
+  roomWin.webContents.on('did-fail-load', function (_event, code, description, url, isMainFrame) {
+    if (!isMainFrame || LOCAL) return;
+    dialog.showErrorBox(
+      'Could not reach the room server',
+      'Could not load ' + url + ' (' + description + ').\nCheck your internet connection, or start the app with OVERLAY_SERVER_URL=local to run the server on this computer.'
+    );
+  });
   roomWin.loadURL(ROOM_URL);
   // The overlay cannot be closed on its own, so the room window is the
   // app. Without this, closing it would leave an invisible app holding
@@ -128,10 +143,15 @@ function startFailed(err: NodeJS.ErrnoException): void {
 }
 
 app.whenReady().then(function () {
-  start(DEFAULT_PORT, function () {
+  if (LOCAL) {
+    start(DEFAULT_PORT, function () {
+      openRoomWindow();
+      openOverlayWindow();
+    }, startFailed);
+  } else {
     openRoomWindow();
     openOverlayWindow();
-  }, startFailed);
+  }
 
   // A new resolution or scaling setting, a moved taskbar, or a monitor
   // plugged in or out: cover the primary display again.

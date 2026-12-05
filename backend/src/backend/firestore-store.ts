@@ -1,5 +1,6 @@
 // The Firestore version of the storage: Google's cloud database.
-// The server signs in with a service account. Set GOOGLE_APPLICATION_CREDENTIALS to the key file's path.
+// The server signs in with a service account. Locally, set GOOGLE_APPLICATION_CREDENTIALS to the
+// key file's path. On a host (Fly.io), set FIREBASE_SERVICE_ACCOUNT_JSON to the key file's contents.
 //
 // Layout:
 //   usernames/{username in lowercase}    -> { accountId }   (keeps usernames unique)
@@ -8,7 +9,7 @@
 //   accounts/{accountId}/homes/{slot}    -> { slot, x, y }
 //   sessions/{token}                     -> { accountId, createdAt }
 
-import { initializeApp, applicationDefault, getApps } from 'firebase-admin/app';
+import { initializeApp, applicationDefault, cert, getApps, type Credential } from 'firebase-admin/app';
 import { getFirestore, type CollectionReference, type Firestore } from 'firebase-admin/firestore';
 import type { StoredBox } from './boxes.js';
 import type { StoredHome } from './homes.js';
@@ -30,8 +31,19 @@ async function accountById(accounts: CollectionReference, id: string): Promise<A
   };
 }
 
+// The key's contents, if given in the environment, else the key file named by GOOGLE_APPLICATION_CREDENTIALS.
+function firebaseCredential(): Credential {
+  const json = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (!json) return applicationDefault();
+  try {
+    return cert(JSON.parse(json));
+  } catch (err) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is not a valid service account key (JSON).');
+  }
+}
+
 export function openFirestoreStore(): Store {
-  if (getApps().length === 0) initializeApp({ credential: applicationDefault() });
+  if (getApps().length === 0) initializeApp({ credential: firebaseCredential() });
   const db: Firestore = getFirestore();
   const accounts = db.collection('accounts');
   const usernames = db.collection('usernames');

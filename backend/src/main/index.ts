@@ -1,11 +1,16 @@
 // Starts the browser server. `npm start` compiles this, then runs it.
 
-import { start, DEFAULT_PORT, lanAddresses } from './server.js';
+import { start, serverPort, lanAddresses } from './server.js';
 
-start(DEFAULT_PORT, function () {
-  console.log('Open http://localhost:' + DEFAULT_PORT);
+const port = serverPort();
+start(port, function () {
+  if (process.env.FLY_APP_NAME) {
+    console.log('Overlay server listening on port ' + port + ' (Fly app ' + process.env.FLY_APP_NAME + ')');
+    return;
+  }
+  console.log('Open http://localhost:' + port);
   const addresses = lanAddresses();
   if (addresses.length > 0) {
-    console.log('From another computer, open http://' + addresses[0] + ':' + DEFAULT_PORT);
+    console.log('From another computer, open http://' + addresses[0] + ':' + port);
   }
 });
