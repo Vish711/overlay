@@ -7,9 +7,13 @@
 
 import { attach, type BoxChange } from './stage.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
+import { socketUrl } from '../../shared/server-url.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
 
 let socket: WebSocket | null = null;
+// The sign-in token this window last joined with. The server pairs a signed-in
+// overlay with that account's room window, so a new token means joining again.
+let joinedToken = '';
 
 function mustEl(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -132,19 +136,27 @@ watchSave(function (state) {
   moveSavedPet(state.userId, state.home.x, state.home.y);
 });
 
+// Signing in or out on the room page changes the saved token. Join again with
+// the new one, so this window follows the right account's room.
+watchSave(function (state) {
+  const token = state.token || '';
+  if (socket && token !== joinedToken) connect();
+});
+
 function connect(): void {
   if (socket) {
     socket.onclose = null;
     socket.close();
   }
-  socket = new WebSocket('ws://' + location.host);
+  socket = new WebSocket(socketUrl(location));
   socket.onopen = function () {
     if (!socket) return;
     const saved = loadState();
+    joinedToken = saved && saved.token ? saved.token : '';
     socket.send(JSON.stringify({
       type: 'join',
       role: 'overlay',
-      token: saved ? saved.token : '',
+      token: joinedToken,
       screen: { width: window.innerWidth, height: window.innerHeight }
     }));
   };

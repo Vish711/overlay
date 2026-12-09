@@ -16,6 +16,7 @@ import type { SavedHome } from '../../shared/home-spots.js';
 import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
 import type { Animal } from '../../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
+import { serverPageUrl, socketUrl } from '../../shared/server-url.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
 
 const pets = PETS;
@@ -508,12 +509,12 @@ function describeRoom(): void {
   if (lanHint) {
     roomInfo.appendChild(document.createTextNode('From another computer, open http://' + lanHint + ' and join the same room.'));
   } else {
-    roomInfo.appendChild(document.createTextNode('On this computer, open another window to this page and join the same room.'));
+    roomInfo.appendChild(document.createTextNode('Anyone who opens this page and joins the same room will see your pet.'));
   }
 }
 
 function connect(): void {
-  socket = new WebSocket('ws://' + location.host);
+  socket = new WebSocket(socketUrl(location));
   socket.addEventListener('open', function () {
     setConnected(true);
     showNote('');
@@ -661,10 +662,11 @@ document.addEventListener('fullscreenchange', function () {
 });
 
 useServerBtn.addEventListener('click', function () {
-  let host = serverInput.value.trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
+  const typed = serverInput.value.trim();
+  let host = typed.replace(/^https?:\/\//, '').replace(/\/$/, '');
   if (!host) return;
   serverInput.value = host;
-  if (host !== location.host) window.location.href = 'http://' + host + '/';
+  if (host !== location.host) window.location.href = serverPageUrl(typed, location.protocol);
   else showNote('This page is already using that server.');
 });
 

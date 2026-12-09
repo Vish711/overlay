@@ -1,0 +1,12 @@
+# Keep keys, local settings, and build output out of the image.
+**/node_modules
+**/dist
+secrets
+**/.env
+**/*firebase-adminsdk*.json
+desktop
+.git
+.github
+.claude
+docs
+*.md

@@ -1,0 +1,35 @@
+# Fly.io settings for the hosted room server. Deploy with `fly deploy`.
+# See docs/deployment-plan.md.
+#
+# Rooms live in the server's memory, so exactly ONE machine must run:
+# a second machine would split people into separate copies of each room.
+# After the first deploy, run `fly scale count 1`.
+
+app = "overlay-pets"            # must be unique on Fly; keep HOSTED_URL in desktop/main.ts in step
+primary_region = "bos"           # Boston, near Brown
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "55556"
+
+[http_service]
+  internal_port = 55556
+  force_https = true
+  # Never stop the one machine: stopping it would end every room.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/info"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  memory = "256mb"
+  cpu_kind = "shared"
+  cpus = 1

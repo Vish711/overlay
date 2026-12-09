@@ -9,10 +9,12 @@
 // of that room, including the overlay. The overlay is a member, but it is
 // left out of the "who is online" list.
 //
-// Which full-page window watches which room: we pair them by IP address.
-// Two tabs on one computer (the room page and /overlay) share one address.
-// Localhost counts as one address. When that person joins a room, the
-// full-page window from that address is moved into the room.
+// Which full-page window watches which room: a signed-in overlay follows
+// the newest room window of the same account. An overlay that has not signed
+// in falls back to pairing by IP address (two tabs on one computer share one
+// address, and localhost counts as one address), but only when pairByIp is on.
+// It is off on a hosted server (Fly.io), where many people share one address
+// behind the proxy or a campus network.
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -31,6 +33,15 @@ import { advancePets, type RoundPet } from '../backend/planner/rounds.js';
 import { checkScreen, homeSlots, homesShortMessage, planRound, routesOf, RETRY_MS, syncPets, TICK_MS, type Screen } from '../backend/world.js';
 
 export const DEFAULT_PORT = 55556;
+
+// The largest WebSocket message a window may send, in bytes. Real ones are under 1 KB.
+const MAX_MESSAGE_BYTES = 16 * 1024;
+
+// The port to listen on: PORT from the environment if set (a host may choose it), else 55556.
+export function serverPort(): number {
+  const fromEnv = Number(process.env.PORT);
+  return Number.isInteger(fromEnv) && fromEnv > 0 ? fromEnv : DEFAULT_PORT;
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Compiled, this file sits at backend/dist/backend/src/main, so the repo root is five folders up.
@@ -93,6 +104,8 @@ interface World {
   store: Store;
   // Every open window of each account, so a box change reaches all of them.
   accountSockets: Map<string, Set<PersonSocket>>;
+  // Whether an overlay that has not signed in may pair with a room window by IP address.
+  pairByIp: boolean;
 }
 
 export interface OverlayApp {
@@ -102,18 +115,26 @@ export interface OverlayApp {
 }
 
 // Tests pass their own store (see tests/memory-store.ts), so they never reach Firestore.
-export function createOverlayServer(options?: { store?: Store }): OverlayApp {
+// pairByIp defaults to on, except on Fly.io (FLY_APP_NAME is set there).
+export function createOverlayServer(options?: { store?: Store; pairByIp?: boolean }): OverlayApp {
   const world: World = {
     rooms: new Map(),
     overlays: new Set(),
     store: options && options.store ? options.store : openFirestoreStore(),
-    accountSockets: new Map()
+    accountSockets: new Map(),
+    pairByIp: options && options.pairByIp !== undefined ? options.pairByIp : !onFly()
   };
 
   const server = http.createServer(function (req, res) {
-    handleRequest(req, res, server, world);
+    // A malformed address (such as /js/%) throws. Uncaught, it would stop the server for everyone.
+    try {
+      handleRequest(req, res, server, world);
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('Bad request');
+    }
   });
-  const wss = new WebSocketServer({ server: server });
+  const wss = new WebSocketServer({ server: server, maxPayload: MAX_MESSAGE_BYTES });
 
   wss.on('connection', function (ws, req) {
     const person = ws as PersonSocket;
@@ -121,7 +142,7 @@ export function createOverlayServer(options?: { store?: Store }): OverlayApp {
     person.roomId = null;
     person.userId = null;
     person.userName = null;
-    person.ip = normalizeIp(req.socket.remoteAddress);
+    person.ip = normalizeIp(clientAddress(req));
     person.joinedAt = 0;
     person.accountId = null;
 
@@ -143,6 +164,12 @@ export function createOverlayServer(options?: { store?: Store }): OverlayApp {
         // Tell this window, so a failed step (for example, the database is unreachable) is not silent.
         send(person, { type: 'error', text: 'The server could not finish that. Check the server terminal for the reason.' });
       });
+    });
+
+    // A malformed or oversized message. ws closes this window itself, but without a
+    // listener here the error would stop the server for everyone.
+    person.on('error', function (err) {
+      console.error('Window closed for a bad message:', err.message);
     });
 
     person.on('close', function () {
@@ -206,8 +233,12 @@ async function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): Pr
     await sendHomes(world, ws);
   }
 
-  const requested = cleanRoomId(msg.roomId);
-  const roomId = requested || latestRoomForIp(world, ws.ip);
+  // An overlay may name a room only if the person it belongs to is in that room.
+  // Otherwise anyone could watch any room without signing in.
+  const requested = world.rooms.get(cleanRoomId(msg.roomId));
+  const roomId = requested && ownerJoinedAt(world, ws, requested) >= 0
+    ? requested.id
+    : latestRoomForOverlay(world, ws);
   if (!roomId) {
     send(ws, { type: 'watching', roomId: null });
     return;
@@ -258,7 +289,7 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
   send(ws, { type: 'joined', roomId: roomId, userId: account.id, name: account.username });
   broadcast(world, roomId, { type: 'user_joined', user: { id: account.id, name: account.username } }, ws);
   broadcastPresence(world, roomId);
-  attachOverlays(world, ws.ip, roomId);
+  attachOverlays(world, ws, roomId);
   sendSnapshot(world, ws);
   await sendBoxes(world, ws);
   await sendHomes(world, ws);
@@ -398,7 +429,7 @@ function handleRemove(world: World, ws: PersonSocket, msg: RoomMessage): void {
   if (msg.id && room.pets.has(msg.id)) {
     const pet = room.pets.get(msg.id);
     if (!pet) return;
-    if (ws.role === 'client' && pet.userId !== ws.userId) return;
+    if (!ownsPet(world, ws, pet, room)) return;
     room.pets.delete(msg.id);
     broadcast(world, ws.roomId, { type: 'remove', id: msg.id });
   }
@@ -605,7 +636,8 @@ async function sendBoxesToAccount(world: World, accountId: string): Promise<void
 async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, world: World, url: string): Promise<void> {
   let body: { username?: unknown; password?: unknown } = {};
   try {
-    body = JSON.parse(await readBody(req)) as { username?: unknown; password?: unknown };
+    // "null" is valid JSON, and reading a username from it would throw.
+    body = (JSON.parse(await readBody(req)) || {}) as { username?: unknown; password?: unknown };
   } catch (err) {
     sendJson(res, 400, { error: 'Send a username and password.' });
     return;
@@ -653,9 +685,10 @@ function sendJson(res: http.ServerResponse, status: number, data: unknown): void
   res.end(JSON.stringify(data));
 }
 
-function attachOverlays(world: World, ip: string, roomId: string): void {
+// Moves every overlay that belongs to this person into the room they just joined.
+function attachOverlays(world: World, person: PersonSocket, roomId: string): void {
   for (const ows of world.overlays) {
-    if (ows.ip !== ip) continue;
+    if (!overlayBelongsTo(world, ows, person)) continue;
     moveOverlay(world, ows, roomId);
     send(ows, { type: 'watching', roomId: roomId });
     sendSnapshot(world, ows);
@@ -696,17 +729,41 @@ function removeMember(world: World, ws: PersonSocket): void {
   world.rooms.delete(room.id);
 }
 
-// The newest person on this address tells us which room the overlay should watch.
-function latestRoomForIp(world: World, ip: string): string {
+// Whether this overlay is the full-page window of this person. A signed-in
+// overlay matches its own account only. One that has not signed in matches
+// by IP address, and only when the server allows it.
+function overlayBelongsTo(world: World, overlay: PersonSocket, person: PersonSocket): boolean {
+  if (overlay.accountId) return overlay.accountId === person.accountId;
+  return world.pairByIp && overlay.ip === person.ip;
+}
+
+// Whether this window may remove this pet. A room window owns its person's pet,
+// and an overlay owns the pet of the person it belongs to.
+function ownsPet(world: World, ws: PersonSocket, pet: StoredPet, room: Room): boolean {
+  if (ws.role !== 'overlay') return pet.userId === ws.userId;
+  const owner = room.members.get(pet.userId);
+  return !!owner && owner.role !== 'overlay' && overlayBelongsTo(world, ws, owner.ws);
+}
+
+// When the person this overlay belongs to joined the room, or -1 if they are not in it.
+function ownerJoinedAt(world: World, overlay: PersonSocket, room: Room): number {
+  let joinedAt = -1;
+  for (const member of room.members.values()) {
+    if (member.role === 'overlay' || !overlayBelongsTo(world, overlay, member.ws)) continue;
+    joinedAt = Math.max(joinedAt, member.ws.joinedAt);
+  }
+  return joinedAt;
+}
+
+// The newest room window this overlay belongs to tells us which room it should watch.
+function latestRoomForOverlay(world: World, overlay: PersonSocket): string {
   let bestId = '';
   let bestTime = -1;
   for (const room of world.rooms.values()) {
-    for (const member of room.members.values()) {
-      if (member.role === 'overlay') continue;
-      if (member.ws.ip === ip && member.ws.joinedAt > bestTime) {
-        bestTime = member.ws.joinedAt;
-        bestId = room.id;
-      }
+    const joinedAt = ownerJoinedAt(world, overlay, room);
+    if (joinedAt > bestTime) {
+      bestTime = joinedAt;
+      bestId = room.id;
     }
   }
   return bestId;
@@ -734,15 +791,15 @@ function clientCount(room: Room): number {
 }
 
 // Empty toId means the whole room. A toId means the sender, that person,
-// and a full-page window on either of their computers.
-function hears(member: Member, senderId: string, toId: string, room: Room): boolean {
+// and the full-page window of either of them.
+function hears(world: World, member: Member, senderId: string, toId: string, room: Room): boolean {
   if (!toId) return true;
   if (member.id === senderId || member.id === toId) return true;
   if (member.role !== 'overlay') return false;
   const sender = room.members.get(senderId);
   const target = room.members.get(toId);
-  if (sender && member.ws.ip === sender.ws.ip) return true;
-  if (target && member.ws.ip === target.ws.ip) return true;
+  if (sender && overlayBelongsTo(world, member.ws, sender.ws)) return true;
+  if (target && overlayBelongsTo(world, member.ws, target.ws)) return true;
   return false;
 }
 
@@ -751,7 +808,7 @@ function broadcastSome(world: World, roomId: string, event: RoomMessage, senderI
   if (!room) return;
   const data = JSON.stringify(event);
   for (const member of room.members.values()) {
-    if (!hears(member, senderId, toId, room)) continue;
+    if (!hears(world, member, senderId, toId, room)) continue;
     if (member.ws.readyState === WebSocket.OPEN) member.ws.send(data);
   }
 }
@@ -788,6 +845,19 @@ function sendSnapshot(world: World, ws: PersonSocket): void {
 
 function send(ws: PersonSocket, event: RoomMessage): void {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event));
+}
+
+// True when running on Fly.io, which sets FLY_APP_NAME in every machine.
+function onFly(): boolean {
+  return !!process.env.FLY_APP_NAME;
+}
+
+// Behind Fly's proxy the socket's address is the proxy's, and the real one is in
+// the Fly-Client-IP header. The header is trusted only on Fly, where the proxy sets it.
+function clientAddress(req: http.IncomingMessage): string | undefined {
+  const header = req.headers['fly-client-ip'];
+  if (onFly() && typeof header === 'string' && header) return header;
+  return req.socket.remoteAddress;
 }
 
 export function normalizeIp(address: string | undefined): string {
@@ -861,7 +931,8 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, serv
     const port = address && typeof address !== 'string' ? address.port : DEFAULT_PORT;
     const body = JSON.stringify({
       port: port,
-      addresses: lanAddresses()
+      // LAN addresses mean nothing on a hosted server, so the page shows no hint there.
+      addresses: onFly() ? [] : lanAddresses()
     });
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(body);
@@ -968,11 +1039,12 @@ export function start(
 
 const startedAs = process.argv[1] ? path.resolve(process.argv[1]) : '';
 if (startedAs === fileURLToPath(import.meta.url)) {
-  start(DEFAULT_PORT, function () {
+  const port = serverPort();
+  start(port, function () {
     const addresses = lanAddresses();
-    console.log('Overlay server running on http://localhost:' + DEFAULT_PORT);
+    console.log('Overlay server running on http://localhost:' + port);
     if (addresses.length > 0) {
-      console.log('Other computers can use http://' + addresses[0] + ':' + DEFAULT_PORT);
+      console.log('Other computers can use http://' + addresses[0] + ':' + port);
     }
   });
 }

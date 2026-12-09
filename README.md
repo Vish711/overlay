@@ -14,10 +14,17 @@ For how the pets move, see [docs/algorithm.md](docs/algorithm.md).
 
 ```bash
 make run           # website at http://localhost:55556
-make run-desktop   # desktop app
+make run-desktop   # desktop app, using the hosted server
+OVERLAY_SERVER_URL=local make run-desktop   # desktop app with its own server on this computer
 ```
 
 On the website, pick a name and a room, join, then click an animal. Open the same address in another window to see its pet alongside yours.
+
+## Hosted server (Fly.io)
+
+The server also runs on Fly.io at https://overlay-pets.fly.dev, so people on different networks can share a room. The desktop app uses it by default. See [docs/deployment-plan.md](docs/deployment-plan.md) for how it is deployed.
+
+Rooms live in the server's memory, so only one Fly machine may run. A restart empties the rooms; accounts, boxes, and homes are kept in Firestore.
 
 ## Desktop app
 
@@ -27,7 +34,7 @@ The desktop app opens a room window and a transparent overlay that stays above o
 - **Draw obstacles / Set homes**: press the button in the room window, then edit on the overlay. Press the same button again, or **Done** on the overlay, to finish. Both windows show the same state.
 - **Hide desktop pets / Show desktop pets**: hides or shows the overlay.
 
-Boxes and homes are saved to your account, so you need to be signed in to use them.
+Boxes and homes are saved to your account, so you need to be signed in to use them. The overlay follows the room you joined with the same account, so sign in before opening it.
 
 ## Commands
 
