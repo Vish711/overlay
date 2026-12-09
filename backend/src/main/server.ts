@@ -52,12 +52,12 @@ const SCRIPT_DIR = path.join(REPO, 'frontend', 'dist', 'frontend', 'src');
 const SHARED_DIR = path.join(REPO, 'frontend', 'dist', 'shared');
 
 const SHAPES: { [shape: string]: string } = {
-  cat: '#ff6b6b',
-  dog: '#4ecdc4',
-  ghost: '#ffe66d',
-  fire: '#ff8a5c',
-  star: '#a29bfe',
-  heart: '#fd79a8'
+  cat: '#b3a79c',
+  dog: '#9c7e6a',
+  ghost: '#98a4ad',
+  fire: '#d8c3a0',
+  star: '#b2a2b8',
+  heart: '#d4a59c'
 };
 
 interface PersonSocket extends WebSocket {

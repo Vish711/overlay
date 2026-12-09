@@ -138,6 +138,14 @@ for (let i = 0; i < pets.length; i++) {
 }
 markSelected();
 
+// The logo next to the heading is Huggy, drawn from the same pixel art as the pets.
+const logo = document.getElementById('logo-canvas');
+if (logo instanceof HTMLCanvasElement) {
+  const logoCtx = logo.getContext('2d');
+  const huggy = pets.find(function (pet) { return pet.shape === 'heart'; }) || pets[0];
+  if (logoCtx) drawPet(logoCtx, huggy.shape, 0, huggy.color, 0, 0, 1);
+}
+
 function tick(now: number): void {
   const items = petList.children;
   for (let i = 0; i < pets.length; i++) {

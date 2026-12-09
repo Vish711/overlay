@@ -431,14 +431,18 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     if (bx < 4) bx = 4;
     if (bx + bw > canvas.width - 4) bx = Math.max(4, canvas.width - 4 - bw);
 
-    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.fillStyle = 'rgba(255,250,243,0.97)';
     ctx.fillRect(bx, by, bw, bh);
-    ctx.fillStyle = pet.color || '#58a6ff';
+    // A thin edge keeps the bubble readable on a pale wallpaper.
+    ctx.strokeStyle = '#e8dccb';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+    ctx.fillStyle = pet.color || '#a0826d';
     ctx.fillRect(bx, by, bw, 3);
-    ctx.fillStyle = '#57606a';
+    ctx.fillStyle = '#8a7b6e';
     ctx.font = '11px system-ui, sans-serif';
     ctx.fillText(name, bx + pad, by + pad + 10);
-    ctx.fillStyle = '#1a1a1a';
+    ctx.fillStyle = '#4a3f38';
     ctx.font = '13px system-ui, sans-serif';
     for (let i = 0; i < lines.length; i++) {
       ctx.fillText(lines[i], bx + pad, by + pad + 26 + i * 16);
@@ -471,19 +475,19 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
   }
 
   // Show the handles on a box that the mouse is over or that was pressed last:
-  // a blue outline, a square on each corner, and a × on the top edge.
+  // an outline, a square on each corner, and a × on the top edge.
   function drawHandles(box: Box): void {
-    ctx.strokeStyle = '#58a6ff';
+    ctx.strokeStyle = '#a0826d';
     ctx.lineWidth = 2;
     ctx.strokeRect(box.x, box.y, box.w, box.h);
     const corners = [[box.x, box.y], [box.x + box.w, box.y], [box.x, box.y + box.h], [box.x + box.w, box.y + box.h]];
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = '#fffaf3';
     for (let i = 0; i < corners.length; i++) {
       ctx.fillRect(corners[i][0] - 4, corners[i][1] - 4, 8, 8);
     }
     // The × delete button, in the middle of the top edge.
     const middle = box.x + box.w / 2;
-    ctx.fillStyle = '#d73a49';
+    ctx.fillStyle = '#c8645a';
     ctx.fillRect(middle - 8, box.y + 2, 16, 16);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 13px system-ui, sans-serif';
@@ -494,8 +498,8 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
 
   // Draw one obstacle box. A preview box (while dragging) looks lighter.
   function drawBox(box: Box, preview: boolean): void {
-    ctx.fillStyle = preview ? 'rgba(88,166,255,0.15)' : 'rgba(60,60,80,0.35)';
-    ctx.strokeStyle = preview ? '#58a6ff' : '#3c3c50';
+    ctx.fillStyle = preview ? 'rgba(217,165,160,0.2)' : 'rgba(160,130,109,0.25)';
+    ctx.strokeStyle = preview ? '#d9a5a0' : '#a0826d';
     ctx.lineWidth = 2;
     ctx.fillRect(box.x, box.y, box.w, box.h);
     ctx.strokeRect(box.x, box.y, box.w, box.h);
@@ -525,14 +529,14 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       ctx.save();
       ctx.beginPath();
       ctx.arc(center.x, center.y, HOME_RADIUS, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fillStyle = 'rgba(255, 250, 243, 0.92)';
       ctx.fill();
       ctx.setLineDash(saved ? [] : [6, 4]);
       ctx.lineWidth = 2;
-      ctx.strokeStyle = '#333';
+      ctx.strokeStyle = '#a0826d';
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = '#333';
+      ctx.fillStyle = '#4a3f38';
       ctx.font = 'bold 16px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -630,7 +634,7 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     } else if (session.pets.length === 0) {
       setNote('Pick a pet. It floats over the whole screen. The box under it is where you type.');
     } else {
-      setNote('Drag your pet anywhere. Click it to change animals. Right-click it to hide it.');
+      setNote('Drag your pet anywhere. Click it to pick another hippo. Right-click it to hide it.');
     }
     if (opts.onFrame) opts.onFrame(session.pets);
   }
