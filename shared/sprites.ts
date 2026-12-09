@@ -1,263 +1,256 @@
-// Pixel pets.
+// Pixel pets: the MottoMotto hippos.
 //
-// Every animal is a 16 by 16 picture made of characters.
-// Each character becomes a 4 by 4 block, so the pet is 64 by 64 on screen.
+// Every hippo is a 32 by 32 picture made of characters.
+// Each character becomes a 2 by 2 block, so the pet is 64 by 64 on screen,
+// the same size the movement, dragging and planner code expect.
 //
-//   #  the pet's own color
-//   e  eye
+//   #  the hippo's own color
+//   d  the hippo's color, a little darker: spots, the jaw and the far legs
+//   m  the hippo's color, lighter: the soles of the feet
+//   n  the hippo's color, much darker: the knot of Wiggles' bow
+//   q  gray: nostrils
+//   k  outline and eyes, so a hippo shows up on any wallpaper
+//   p  inside of the ears
+//   b  blush
+//   r  rose accent (cap, swim ring, bow, flower, heart)
 //   w  white
-//   y  yellow
-//   o  a small accent, such as a nose
+//   y  butter yellow
+//   g  sage green
 //   .  empty, draw nothing
 //
-// Each animal has two pictures. We swap them to make it look like it is walking.
+// Each hippo is seen from the side, facing right: a big blocky head in front
+// with its own outline, the body and tail behind. drawPet flips it when it
+// walks left. Only the top 26 rows are stored per hippo; walk() adds the
+// legs and makes four frames: stand, one pair of legs lifted, stand, the other
+// pair lifted.
+//
+// The shape ids (cat, dog, ...) are older than the hippos. They stay the same
+// because each one picks how the pet moves in shared/movement.ts, and saved
+// pets and the server use them too.
 
 export interface Animal {
   name: string;
   shape: string;
   color: string;
 }
-export const SCALE = 4;
-const SIZE = 16;
+export const SCALE = 2;
+const SIZE = 32;
 
 export const PETS: Animal[] = [
-  { name: 'Cat', shape: 'cat', color: '#ff6b6b' },
-  { name: 'Dog', shape: 'dog', color: '#4ecdc4' },
-  { name: 'Ghost', shape: 'ghost', color: '#ffe66d' },
-  { name: 'Fire', shape: 'fire', color: '#ff8a5c' },
-  { name: 'Star', shape: 'star', color: '#a29bfe' },
-  { name: 'Heart', shape: 'heart', color: '#fd79a8' }
+  { name: 'Snoozy', shape: 'cat', color: '#b3a79c' },
+  { name: 'Zoomy', shape: 'dog', color: '#9c7e6a' },
+  { name: 'Floaty', shape: 'ghost', color: '#98a4ad' },
+  { name: 'Wiggles', shape: 'fire', color: '#d8c3a0' },
+  { name: 'Dreamy', shape: 'star', color: '#b2a2b8' },
+  { name: 'Huggy', shape: 'heart', color: '#d4a59c' }
 ];
 
+// The bottom 6 rows: all feet down, then each pair of legs lifted in turn.
+const STAND = [
+    '....k####kkkkkkkk####kkdddk.....',
+    '....kmmmmkmmmmk.kmmmmkkmmmk.....',
+    '.....kkkk.kkkk...kkkk..kkk......',
+    '................................',
+    '................................',
+    '................................'
+];
+const STEP_A = [
+    '....kmmmmkkkkkkkkmmmmkkdddk.....',
+    '.....kkkkkmmmmk..kkkk.kmmmk.....',
+    '..........kkkk.........kkk......',
+    '................................',
+    '................................',
+    '................................'
+];
+const STEP_B = [
+    '....k####kkkkkkkk####kkmmmk.....',
+    '....kmmmmkkkkk..kmmmmk.kkk......',
+    '.....kkkk........kkkk...........',
+    '................................',
+    '................................',
+    '................................'
+];
+
+// Takes the top 26 rows of a hippo and returns its four walking frames.
+function walk(top: string[]): string[][] {
+  return [top.concat(STAND), top.concat(STEP_A), top.concat(STAND), top.concat(STEP_B)];
+}
+
 const ART: { [shape: string]: string[][] } = {
-  cat: [
-    [
-      '................',
-      '...##......##...',
-      '..#oo#....#oo#..',
-      '..#..######..#..',
-      '...##########...',
-      '...###e##e###...',
-      '...##########...',
-      '...####oo####...',
-      '....########....',
-      '....###..###....',
-      '...##......##...',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................'
-    ],
-    [
-      '................',
-      '...##......##...',
-      '..#oo#....#oo#..',
-      '..#..######..#..',
-      '...##########...',
-      '...###e##e###...',
-      '...##########...',
-      '...####oo####...',
-      '....########....',
-      '.....######.....',
-      '....##....##....',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................'
-    ]
-  ],
-  dog: [
-    [
-      '................',
-      '..###......###..',
-      '..#o#......#o#..',
-      '..##############',
-      '...###e####e###.',
-      '...##########o#.',
-      '....###########.',
-      '....###....###..',
-      '...##......##...',
-      '....##....##....',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................'
-    ],
-    [
-      '................',
-      '..###......###..',
-      '..#o#......#o#..',
-      '..##############',
-      '...###e####e###.',
-      '...##########o#.',
-      '....###########.',
-      '.....######.....',
-      '....##....##....',
-      '...##......##...',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................'
-    ]
-  ],
-  ghost: [
-    [
-      '................',
-      '.....######.....',
-      '...##########...',
-      '..############..',
-      '..###e####e###..',
-      '..############..',
-      '..###ww##ww###..',
-      '..############..',
-      '..############..',
-      '..##..##..##..##',
-      '..#..##..##..#..',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................'
-    ],
-    [
-      '................',
-      '.....######.....',
-      '...##########...',
-      '..############..',
-      '..###e####e###..',
-      '..############..',
-      '..###ww##ww###..',
-      '..############..',
-      '..##..##..##..##',
-      '..#..##..##..#..',
-      '...##..##..##...',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................'
-    ]
-  ],
-  fire: [
-    [
-      '................',
-      '................',
-      '.......##.......',
-      '......#yy#......',
-      '.....#yyyy#.....',
-      '....#yy##yy#....',
-      '...#yyy##yyy#...',
-      '...##yyyyyy##...',
-      '....#yyyyyy#....',
-      '.....##yyy##....',
-      '.......#y#......',
-      '.......##.......',
-      '................',
-      '................',
-      '................',
-      '................'
-    ],
-    [
-      '................',
-      '......#yy#......',
-      '.....#yyyy#.....',
-      '....#yy##yy#....',
-      '...#yyy##yyy#...',
-      '...##yyyyyy##...',
-      '....#yyyyyy#....',
-      '.....##yyy##....',
-      '.......#y#......',
-      '.......##.......',
-      '......#yy#......',
-      '................',
-      '................',
-      '................',
-      '................',
-      '................'
-    ]
-  ],
-  star: [
-    [
-      '................',
-      '.......##.......',
-      '......####......',
-      '.....######.....',
-      '..############..',
-      '.##############.',
-      '..############..',
-      '.....######.....',
-      '......####......',
-      '.......##.......',
-      '....##....##....',
-      '...##......##...',
-      '................',
-      '................',
-      '................',
-      '................'
-    ],
-    [
-      '................',
-      '.......##.......',
-      '......####......',
-      '.....######.....',
-      '..############..',
-      '.######ww######.',
-      '..############..',
-      '.....######.....',
-      '......####......',
-      '.......##.......',
-      '....##....##....',
-      '...##......##...',
-      '................',
-      '................',
-      '................',
-      '................'
-    ]
-  ],
-  heart: [
-    [
-      '................',
-      '................',
-      '...###....###...',
-      '..#####..#####..',
-      '.##############.',
-      '.##############.',
-      '..############..',
-      '...##########...',
-      '....########....',
-      '.....######.....',
-      '......####......',
-      '.......##.......',
-      '................',
-      '................',
-      '................',
-      '................'
-    ],
-    [
-      '................',
-      '................',
-      '...###....###...',
-      '..#####..#####..',
-      '.######ww######.',
-      '.##############.',
-      '..############..',
-      '...##########...',
-      '....########....',
-      '.....######.....',
-      '......####......',
-      '.......##.......',
-      '................',
-      '................',
-      '................',
-      '................'
-    ]
-  ]
+  // Snoozy: sleepy eyes and a sage nightcap with a pompom.
+  cat: walk([
+    '................................',
+    '................................',
+    '...........kk...................',
+    '..........kyykkkk.kkkk..........',
+    '..........kyyggggkggggkkk.......',
+    '...........kkkkkkggggggk#k......',
+    '..............kkkggggggk#k......',
+    '.............k###kkkkkk###k.....',
+    '.............k############k.....',
+    '.............k############k.....',
+    '.............k###kkk##kkk#k.....',
+    '.......kkkkkkk############k.....',
+    '.....kk######k############kk....',
+    '....k########k##############k...',
+    '....k######ddk#d#############k..',
+    '.k.k###dd####k#d#####q####q##k..',
+    'k#kk###d#####k#d#############k..',
+    '.k###########k##d############k..',
+    'k#kk#########k##############k...',
+    '.k.k######d###kkkkkkkkkkkkkk....',
+    '...k##d########kdddddddddddk....',
+    '...k###########kdddddddddddk....',
+    '...k#kkkk#######kkkkkkkkkkk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....'
+  ]),
+  // Zoomy: a little rose cap with the brim forward.
+  dog: walk([
+    '................................',
+    '................................',
+    '................................',
+    '.................kkkkkk.........',
+    '................krrrrrrkk.......',
+    '...............kkrrrrrrkkkkkk...',
+    '..............kkkrrrrrrrrrrrrk..',
+    '.............k###kkkkkkkkkkkk...',
+    '.............k############k.....',
+    '.............k####k####k##k.....',
+    '.............k####k####k##k.....',
+    '.......kkkkkkk############k.....',
+    '.....kk######k############kk....',
+    '....k########k##############k...',
+    '....k######ddk#d#############k..',
+    '.k.k###dd####k#d#####q####q##k..',
+    'k#kk###d#####k#d#############k..',
+    '.k###########k##d############k..',
+    'k#kk#########k##############k...',
+    '.k.k######d###kkkkkkkkkkkkkk....',
+    '...k##d########kdddddddddddk....',
+    '...k###########kdddddddddddk....',
+    '...k#kkkk#######kkkkkkkkkkk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....'
+  ]),
+  // Floaty: a striped swim ring around its middle.
+  ghost: walk([
+    '................................',
+    '................................',
+    '................................',
+    '................................',
+    '................kk.....kk.......',
+    '...............k##k...k##k......',
+    '..............kk#pkkkkkp#k......',
+    '.............k############k.....',
+    '.............k############k.....',
+    '.............k####k####k##k.....',
+    '.............k####k####k##k.....',
+    '.......kkkkkkk############k.....',
+    '.....kk######k############kk....',
+    '....k########k##############k...',
+    '....k######ddk#d#############k..',
+    '.k.k###dd####k#d#####q####q##k..',
+    'k#kk###d#####k#d#############k..',
+    '.k###########k##d############k..',
+    'k#kkkkkkkkkkkk##############k...',
+    '.kkrrrwwwrrrwwkkkkkkkkkkkkkk....',
+    '..krrrwwwrrrwwwkdddddddddddk....',
+    '...kkkkkkkkkkkkkdddddddddddk....',
+    '...k#kkkk#######kkkkkkkkkkk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....'
+  ]),
+  // Wiggles: a rose bow on one ear.
+  fire: walk([
+    '................................',
+    '................................',
+    '................................',
+    '.............kk.kk..............',
+    '............krrkrrk....kk.......',
+    '............krrnrrk...k##k......',
+    '............krrkrrkkkkkp#k......',
+    '.............kk#kk########k.....',
+    '.............k############k.....',
+    '.............k####k####k##k.....',
+    '.............k####k####k##k.....',
+    '.......kkkkkkk############k.....',
+    '.....kk######k############kk....',
+    '....k########k##############k...',
+    '....k######ddk#d#############k..',
+    '.k.k###dd####k#d#####q####q##k..',
+    'k#kk###d#####k#d#############k..',
+    '.k###########k##d############k..',
+    'k#kk#########k##############k...',
+    '.k.k######d###kkkkkkkkkkkkkk....',
+    '...k##d########kdddddddddddk....',
+    '...k###########kdddddddddddk....',
+    '...k#kkkk#######kkkkkkkkkkk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....'
+  ]),
+  // Dreamy: a little flower between its ears.
+  star: walk([
+    '................................',
+    '................................',
+    '................................',
+    '....................k...........',
+    '................kk.krk.kk.......',
+    '...............k##kryrk##k......',
+    '..............kk#pkkrkkp#k......',
+    '.............k######k#####k.....',
+    '.............k############k.....',
+    '.............k####k####k##k.....',
+    '.............k####k####k##k.....',
+    '.......kkkkkkk############k.....',
+    '.....kk######k############kk....',
+    '....k########k##############k...',
+    '....k######ddk#d#############k..',
+    '.k.k###dd####k#d#####q####q##k..',
+    'k#kk###d#####k#d#############k..',
+    '.k###########k##d############k..',
+    'k#kk#########k##############k...',
+    '.k.k######d###kkkkkkkkkkkkkk....',
+    '...k##d########kdddddddddddk....',
+    '...k###########kdddddddddddk....',
+    '...k#kkkk#######kkkkkkkkkkk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....'
+  ]),
+  // Huggy: a heart on its side and extra blush.
+  heart: walk([
+    '................................',
+    '................................',
+    '................................',
+    '................................',
+    '................kk.....kk.......',
+    '...............k##k...k##k......',
+    '..............kk#pkkkkkp#k......',
+    '.............k############k.....',
+    '.............k############k.....',
+    '.............k####k####k##k.....',
+    '.............k####k####k##k.....',
+    '.......kkkkkkk############k.....',
+    '.....kk######k############kk....',
+    '....k########k##############k...',
+    '....k########k#d#############k..',
+    '.k.k#########k#d#####q####q##k..',
+    'k#kk###rr#rr#k#d#############k..',
+    '.k####rrrrrrrk##d############k..',
+    'k#kk###rrrrr#k##############k...',
+    '.k.k####rrr###kkkkkkkkkkkkkk....',
+    '...k#####r#####kdddddddddddk....',
+    '...k###########kdddddddddddk....',
+    '...k#kkkk#######kkkkkkkkkkk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....',
+    '...kk####k######k####kkdddk.....'
+  ])
 };
 
 // Returns a list of pictures that are not 16 by 16. Empty means the art is fine.
@@ -281,12 +274,46 @@ export function checkArt(): string[] {
   return problems;
 }
 
+// Mixes a #rrggbb color toward another one. amount 0 keeps it, 1 gives the other.
+function mix(color: string, toward: number, amount: number): string {
+  let out = '#';
+  for (let i = 1; i < 7; i += 2) {
+    const value = parseInt(color.slice(i, i + 2), 16);
+    const mixed = Math.round(value + (toward - value) * amount);
+    out += mixed.toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+// The muzzle, spot and nostril shades, worked out once per color.
+const shades = new Map<string, { light: string; spot: string; dark: string }>();
+
+function shadesOf(color: string): { light: string; spot: string; dark: string } {
+  let found = shades.get(color);
+  if (!found) {
+    const valid = /^#[0-9a-fA-F]{6}$/.test(color);
+    found = valid
+      ? { light: mix(color, 255, 0.45), spot: mix(color, 0, 0.22), dark: mix(color, 0, 0.55) }
+      : { light: color, spot: color, dark: '#3d322b' };
+    shades.set(color, found);
+  }
+  return found;
+}
+
 function paintOf(ch: string, color: string): string {
   if (ch === '#') return color;
-  if (ch === 'e') return '#1b1b1b';
+  if (ch === 'd') return shadesOf(color).spot;
+  if (ch === 'm') return shadesOf(color).light;
+  if (ch === 'n') return shadesOf(color).dark;
+  if (ch === 'q') return '#7d7873';
+  if (ch === 'k') return '#3d322b';
+  if (ch === 'e') return '#2a211c';
+  if (ch === 'p') return '#e3b2ab';
+  if (ch === 'b') return '#e8958f';
+  if (ch === 'r') return '#d98c8c';
   if (ch === 'w') return '#ffffff';
-  if (ch === 'y') return '#ffe566';
-  if (ch === 'o') return '#ffd1c4';
+  if (ch === 'y') return '#f2d98b';
+  if (ch === 'g') return '#9db59a';
   return '';
 }
 
@@ -315,4 +342,3 @@ export function drawPet(ctx: CanvasRenderingContext2D, shape: string, frame: num
   }
   ctx.restore();
 }
-
