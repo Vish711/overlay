@@ -34,6 +34,9 @@ import { checkScreen, homeSlots, homesShortMessage, planRound, routesOf, RETRY_M
 
 export const DEFAULT_PORT = 55556;
 
+// The largest WebSocket message a window may send, in bytes. Real ones are under 1 KB.
+const MAX_MESSAGE_BYTES = 16 * 1024;
+
 // The port to listen on: PORT from the environment if set (a host may choose it), else 55556.
 export function serverPort(): number {
   const fromEnv = Number(process.env.PORT);
@@ -123,9 +126,15 @@ export function createOverlayServer(options?: { store?: Store; pairByIp?: boolea
   };
 
   const server = http.createServer(function (req, res) {
-    handleRequest(req, res, server, world);
+    // A malformed address (such as /js/%) throws. Uncaught, it would stop the server for everyone.
+    try {
+      handleRequest(req, res, server, world);
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('Bad request');
+    }
   });
-  const wss = new WebSocketServer({ server: server });
+  const wss = new WebSocketServer({ server: server, maxPayload: MAX_MESSAGE_BYTES });
 
   wss.on('connection', function (ws, req) {
     const person = ws as PersonSocket;
@@ -155,6 +164,12 @@ export function createOverlayServer(options?: { store?: Store; pairByIp?: boolea
         // Tell this window, so a failed step (for example, the database is unreachable) is not silent.
         send(person, { type: 'error', text: 'The server could not finish that. Check the server terminal for the reason.' });
       });
+    });
+
+    // A malformed or oversized message. ws closes this window itself, but without a
+    // listener here the error would stop the server for everyone.
+    person.on('error', function (err) {
+      console.error('Window closed for a bad message:', err.message);
     });
 
     person.on('close', function () {
@@ -218,8 +233,12 @@ async function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): Pr
     await sendHomes(world, ws);
   }
 
-  const requested = cleanRoomId(msg.roomId);
-  const roomId = requested || latestRoomForOverlay(world, ws);
+  // An overlay may name a room only if the person it belongs to is in that room.
+  // Otherwise anyone could watch any room without signing in.
+  const requested = world.rooms.get(cleanRoomId(msg.roomId));
+  const roomId = requested && ownerJoinedAt(world, ws, requested) >= 0
+    ? requested.id
+    : latestRoomForOverlay(world, ws);
   if (!roomId) {
     send(ws, { type: 'watching', roomId: null });
     return;
@@ -410,7 +429,7 @@ function handleRemove(world: World, ws: PersonSocket, msg: RoomMessage): void {
   if (msg.id && room.pets.has(msg.id)) {
     const pet = room.pets.get(msg.id);
     if (!pet) return;
-    if (ws.role === 'client' && pet.userId !== ws.userId) return;
+    if (!ownsPet(world, ws, pet, room)) return;
     room.pets.delete(msg.id);
     broadcast(world, ws.roomId, { type: 'remove', id: msg.id });
   }
@@ -617,7 +636,8 @@ async function sendBoxesToAccount(world: World, accountId: string): Promise<void
 async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, world: World, url: string): Promise<void> {
   let body: { username?: unknown; password?: unknown } = {};
   try {
-    body = JSON.parse(await readBody(req)) as { username?: unknown; password?: unknown };
+    // "null" is valid JSON, and reading a username from it would throw.
+    body = (JSON.parse(await readBody(req)) || {}) as { username?: unknown; password?: unknown };
   } catch (err) {
     sendJson(res, 400, { error: 'Send a username and password.' });
     return;
@@ -717,17 +737,33 @@ function overlayBelongsTo(world: World, overlay: PersonSocket, person: PersonSoc
   return world.pairByIp && overlay.ip === person.ip;
 }
 
+// Whether this window may remove this pet. A room window owns its person's pet,
+// and an overlay owns the pet of the person it belongs to.
+function ownsPet(world: World, ws: PersonSocket, pet: StoredPet, room: Room): boolean {
+  if (ws.role !== 'overlay') return pet.userId === ws.userId;
+  const owner = room.members.get(pet.userId);
+  return !!owner && owner.role !== 'overlay' && overlayBelongsTo(world, ws, owner.ws);
+}
+
+// When the person this overlay belongs to joined the room, or -1 if they are not in it.
+function ownerJoinedAt(world: World, overlay: PersonSocket, room: Room): number {
+  let joinedAt = -1;
+  for (const member of room.members.values()) {
+    if (member.role === 'overlay' || !overlayBelongsTo(world, overlay, member.ws)) continue;
+    joinedAt = Math.max(joinedAt, member.ws.joinedAt);
+  }
+  return joinedAt;
+}
+
 // The newest room window this overlay belongs to tells us which room it should watch.
 function latestRoomForOverlay(world: World, overlay: PersonSocket): string {
   let bestId = '';
   let bestTime = -1;
   for (const room of world.rooms.values()) {
-    for (const member of room.members.values()) {
-      if (member.role === 'overlay') continue;
-      if (overlayBelongsTo(world, overlay, member.ws) && member.ws.joinedAt > bestTime) {
-        bestTime = member.ws.joinedAt;
-        bestId = room.id;
-      }
+    const joinedAt = ownerJoinedAt(world, overlay, room);
+    if (joinedAt > bestTime) {
+      bestTime = joinedAt;
+      bestId = room.id;
     }
   }
   return bestId;
