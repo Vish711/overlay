@@ -65,19 +65,18 @@ let myId = remembered && remembered.userId ? remembered.userId : ('user-' + Math
 let myToken = remembered && remembered.token ? remembered.token : '';
 let lanHint = '';
 let chosen = pets[0];
-let lineFocused = false;
 // Who the next line goes to, when this window has no chat box of its own (the desktop
 // app, whose chat box is on the overlay). Empty means everyone.
 let sendToId = '';
 // People in the room, to check where a line from the desktop overlay may go.
 let roomPeople: Array<{ id: string; name: string }> = [];
 
-// The chat box, in the bottom-left corner of the page. Lines show up as speech bubbles. The desktop app shows its chat
-// box on the full-screen overlay instead, so this window has none there.
+// The chat box, in the bottom-left corner of the page. Lines show up as speech bubbles.
+// The desktop app shows its chat box on the full-screen overlay instead, so this window
+// has none there. The box stays in its corner, so your pet keeps walking while you type.
 const chat: ChatPanel | null = window.overlayApp ? null : createChatPanel({
   storageKey: 'overlay-chat-room',
-  onSend: function (text, to) { return sendText(text, to); },
-  onTyping: function (typing) { lineFocused = typing; }
+  onSend: function (text, to) { return sendText(text, to); }
 });
 if (chat) chat.onToChange(function () { markSendTo(); });
 
@@ -108,13 +107,6 @@ const stage = attach(stageCanvas, {
   },
   onHidden: function (hiddenNow) {
     hideAllBtn.textContent = hiddenNow ? 'Show pets' : 'Hide all pets';
-  },
-  hold: function (pet) {
-    // Typing holds your pet still, unless a line just told it to move or dance.
-    if (pet.state === 'run' || pet.state === 'come' || pet.state === 'dance') {
-      if (pet.stateUntil > Date.now()) return false;
-    }
-    return lineFocused && pet.userId === myId;
   },
   onCycle: function (pet) {
     if (pet.userId !== myId) return;
