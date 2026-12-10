@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EXTRA_MS, REACT_MS, reactionFor } from '../reactions.js';
+import { EXTRA_MS, extraKindFor, REACT_MS, reactionFor } from '../reactions.js';
 
 const HIPPOS = ['cat', 'dog', 'ghost', 'fire', 'star', 'heart'];
 
@@ -83,4 +83,17 @@ test('a shape the hippos don\'t use keeps the old excited hop', function () {
   const r = reactionFor('unknown', 75);
   assert.equal(r.fast, true);
   assert.ok(r.lift > 20);
+});
+
+test('the chat box shows the same extra as the hippo', function () {
+  assert.equal(extraKindFor('cat'), 'z');
+  assert.equal(extraKindFor('heart'), 'heart');
+  for (const shape of ['dog', 'ghost', 'fire', 'star', 'unknown']) {
+    assert.equal(extraKindFor(shape), null, shape);
+    assert.equal(reactionFor(shape, 100).extra, null, shape);
+  }
+  const z = reactionFor('cat', 100).extra;
+  const heart = reactionFor('heart', 100).extra;
+  assert.equal(z && z.kind, extraKindFor('cat'));
+  assert.equal(heart && heart.kind, extraKindFor('heart'));
 });

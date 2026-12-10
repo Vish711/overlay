@@ -13,12 +13,17 @@
 //  - On the desktop it takes the keyboard only when you click in its typing line, shows
 //    that it has it, and lets go on Esc, after a quiet spell, or when you click anywhere
 //    else. Keys meant for another app don't end up in the chat.
+//
+// When your hippo has a little extra (Snoozy's "z", Huggy's heart), a few of them float
+// up beside the bar as your line goes out. They are only drawn: they never take clicks.
 
 import { clampSpot, cleanChatText, CORNER_SPOT, parseSpot, type ChatSpot } from '../../shared/chat.js';
 import { drawPet } from '../../shared/sprites.js';
 
 const LINE_MAX = 80;
 const KEY_STEP = 16;
+// At most this many floating z's or hearts at once, however fast lines go out.
+const MAX_FLOATS = 9;
 
 export interface ChatPanelOptions {
   // Where to remember the bar's spot. The room page and the overlay use different keys,
@@ -49,6 +54,8 @@ export interface ChatPanel {
   setReady: (ready: boolean, why: string) => void;
   showNote: (text: string) => void;
   setVisible: (visible: boolean) => void;
+  // Floats a few z's or hearts up beside the bar. Nothing happens for null.
+  celebrate: (kind: 'z' | 'heart' | null) => void;
   contains: (x: number, y: number) => boolean;
   isDragging: () => boolean;
   area: () => { x: number; y: number; w: number; h: number } | null;
@@ -158,6 +165,24 @@ const STYLE = `
 }
 .mm-chat-corner:hover { background: #f3dcd7; }
 .mm-chat-form :disabled { opacity: 0.5; cursor: default; }
+.mm-chat-float {
+  position: absolute;
+  right: -14px;
+  bottom: 22px;
+  pointer-events: none;
+  opacity: 0;
+  animation: mm-chat-rise 2.4s ease-out forwards;
+}
+.mm-chat-float.z { color: #4a3f38; font-weight: 800; line-height: 1; }
+.mm-chat-float svg { display: block; }
+@keyframes mm-chat-rise {
+  0% { opacity: 0; transform: translate(0, 0); }
+  12% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--mm-drift, 6px), -52px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mm-chat-float { display: none; }
+}
 `;
 
 function addStyle(): void {
@@ -195,7 +220,11 @@ function saveSpot(key: string, spot: ChatSpot): void {
 
 export function createChatPanel(options: ChatPanelOptions): ChatPanel {
   addStyle();
-  let spot = loadSpot(options.storageKey);
+  // Where the person put the bar (`wanted`), and where it is shown now (`spot`). They
+  // differ only while the bar must shift to stay on the screen: a note above it makes it
+  // taller, or the window got smaller. Once there is room again it goes back to `wanted`.
+  let wanted = loadSpot(options.storageKey);
+  let spot = wanted;
   let ready = false;
   let readyWhy = '';
   let typing = false;
@@ -254,13 +283,23 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
     if (options.onLayout) options.onLayout();
   }
 
-  // Puts the bar at `next`, kept fully on the screen.
-  function place(next: ChatSpot): void {
+  function fit(next: ChatSpot): ChatSpot {
     const rect = box.getBoundingClientRect();
-    spot = clampSpot(next, { w: rect.width, h: rect.height }, { w: window.innerWidth, h: window.innerHeight });
+    return clampSpot(next, { w: rect.width, h: rect.height }, { w: window.innerWidth, h: window.innerHeight });
+  }
+
+  // Shows the bar at the person's spot, or as near to it as fits on the screen now.
+  function refit(): void {
+    spot = fit(wanted);
     box.style.left = spot.left + 'px';
     box.style.bottom = spot.bottom + 'px';
     layoutChanged();
+  }
+
+  // The person moved the bar. Their new spot (kept on the screen) is remembered.
+  function moveTo(next: ChatSpot): void {
+    wanted = fit(next);
+    refit();
   }
 
   // ----- Moving the bar -----
@@ -277,7 +316,7 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
   });
   grip.addEventListener('pointermove', function (event) {
     if (!drag || event.pointerId !== drag.pointerId) return;
-    place({
+    moveTo({
       left: drag.from.left + (event.clientX - drag.startX),
       bottom: drag.from.bottom - (event.clientY - drag.startY)
     });
@@ -286,7 +325,7 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
     if (!drag) return;
     drag = null;
     box.classList.remove('dragging');
-    saveSpot(options.storageKey, spot);
+    saveSpot(options.storageKey, wanted);
     layoutChanged();
   }
   grip.addEventListener('pointerup', endDrag);
@@ -303,16 +342,16 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
     if (event.key === 'Home') next = CORNER_SPOT;
     if (!next) return;
     event.preventDefault();
-    place(next);
-    saveSpot(options.storageKey, spot);
+    moveTo(next);
+    saveSpot(options.storageKey, wanted);
   });
 
   cornerBtn.addEventListener('click', function () {
-    place(CORNER_SPOT);
-    saveSpot(options.storageKey, spot);
+    moveTo(CORNER_SPOT);
+    saveSpot(options.storageKey, wanted);
   });
 
-  window.addEventListener('resize', function () { place(spot); });
+  window.addEventListener('resize', refit);
 
   // ----- Typing -----
 
@@ -438,23 +477,63 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
     if (!on) stopTyping();
     showPrompt();
     note.textContent = on ? '' : readyWhy;
-    place(spot);
+    refit();
   }
 
   function showNote(text: string): void {
     note.textContent = cleanChatText(text, 200);
-    place(spot);
+    refit();
     if (noteTimer) clearTimeout(noteTimer);
     noteTimer = setTimeout(function () {
       noteTimer = null;
       note.textContent = ready ? '' : readyWhy;
-      place(spot);
+      refit();
     }, 5000);
+  }
+
+  // ----- Floating z's and hearts -----
+
+  function heartIcon(size: number): SVGSVGElement {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M12 21s-7.5-4.6-10-9.2C.3 8.4 2.3 4 6.4 4c2.3 0 3.9 1.3 5.6 3.3C13.7 5.3 15.3 4 17.6 4 21.7 4 23.7 8.4 22 11.8 19.5 16.4 12 21 12 21z');
+    path.setAttribute('fill', '#d9a5a0');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function celebrate(kind: 'z' | 'heart' | null): void {
+    if (!kind || box.hidden) return;
+    // Three of them, each a little smaller and a little later, drifting apart.
+    const sizes = kind === 'z' ? [17, 13, 10] : [16, 12, 10];
+    const drifts = kind === 'z' ? [10, 16, 22] : [-8, 8, -2];
+    for (let i = 0; i < sizes.length; i++) {
+      const float = make('span', 'mm-chat-float ' + kind);
+      float.setAttribute('aria-hidden', 'true');
+      if (kind === 'z') {
+        float.textContent = 'z';
+        float.style.fontSize = sizes[i] + 'px';
+      } else {
+        float.appendChild(heartIcon(sizes[i]));
+      }
+      float.style.animationDelay = (i * 220) + 'ms';
+      float.style.setProperty('--mm-drift', drifts[i] + 'px');
+      float.style.right = (-14 - i * 4) + 'px';
+      float.addEventListener('animationend', function () { float.remove(); });
+      box.appendChild(float);
+    }
+    // Lines sent quickly one after another can't pile up floats.
+    const floats = box.querySelectorAll('.mm-chat-float');
+    for (let i = 0; i < floats.length - MAX_FLOATS; i++) floats[i].remove();
   }
 
   setReady(false, 'Join a room to chat.');
   // Placing needs the bar's size, which is known once it is in the page.
-  requestAnimationFrame(function () { place(spot); });
+  requestAnimationFrame(refit);
 
   return {
     element: box,
@@ -467,9 +546,10 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
     setVisible: function (visible: boolean) {
       if (!visible) stopTyping();
       box.hidden = !visible;
-      if (visible) place(spot);
+      if (visible) refit();
       else layoutChanged();
     },
+    celebrate: celebrate,
     contains: function (x: number, y: number) {
       if (box.hidden) return false;
       const rect = box.getBoundingClientRect();

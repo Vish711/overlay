@@ -13,6 +13,7 @@
 import { attach } from './stage.js';
 import type { BoxChange } from './stage.js';
 import { createChatPanel, type ChatPanel } from './chat-panel.js';
+import { extraKindFor } from '../../shared/reactions.js';
 import type { SavedHome } from '../../shared/home-spots.js';
 import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
 import type { Animal } from '../../shared/sprites.js';
@@ -550,6 +551,10 @@ function onMessage(msg: RoomMessage): void {
   }
   if (msg.type === 'pet' && msg.userId === myId && petHidden) {
     setPetHidden(false);
+  }
+  // Your line went out: Snoozy's z's or Huggy's hearts float up beside the chat box.
+  if (msg.type === 'pet' && msg.userId === myId && msg.text && chat) {
+    chat.celebrate(extraKindFor(msg.shape || ''));
   }
   if (msg.type === 'presence') {
     renderFriends(msg.users);

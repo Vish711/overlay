@@ -7,6 +7,7 @@
 
 import { attach, type BoxChange } from './stage.js';
 import { createChatPanel, type ChatPanel } from './chat-panel.js';
+import { extraKindFor } from '../../shared/reactions.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import { socketUrl } from '../../shared/server-url.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
@@ -132,6 +133,10 @@ function showChat(panel: ChatPanel, msg: RoomMessage): void {
     if (!msg.roomId) panel.setPeople([], myId);
   }
   if (msg.type === 'presence') panel.setPeople(msg.users || [], myId);
+  // Your line went out: Snoozy's z's or Huggy's hearts float up beside the chat box.
+  if (msg.type === 'pet' && msg.text && myId && msg.userId === myId) {
+    panel.celebrate(extraKindFor(msg.shape || ''));
+  }
 }
 
 function sendJson(msg: object): void {

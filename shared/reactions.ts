@@ -39,6 +39,14 @@ export interface Reaction {
 
 const STILL: Reaction = { dx: 0, lift: 0, flip: false, fast: false, extra: null };
 
+// The little extra a hippo shows with a new line, if it has one: Snoozy's "z" and
+// Huggy's heart. The chat box shows the same extra when you send a line.
+export function extraKindFor(shape: string): 'z' | 'heart' | null {
+  if (shape === 'cat') return 'z';
+  if (shape === 'heart') return 'heart';
+  return null;
+}
+
 // 1 for most of the reaction, easing to 0 over its last fifth, so it ends smoothly
 // instead of snapping back.
 function fadeOut(progress: number): number {
@@ -63,9 +71,8 @@ export function reactionFor(shape: string, ageMs: number): Reaction {
   const age = Math.max(0, ageMs);
   if (age >= REACT_MS) {
     // The movement is over. A little extra may still be fading out.
-    if (shape === 'cat') return { dx: 0, lift: 0, flip: false, fast: false, extra: extraFor('z', age) };
-    if (shape === 'heart') return { dx: 0, lift: 0, flip: false, fast: false, extra: extraFor('heart', age) };
-    return STILL;
+    const kind = extraKindFor(shape);
+    return kind ? { dx: 0, lift: 0, flip: false, fast: false, extra: extraFor(kind, age) } : STILL;
   }
   const progress = age / REACT_MS;
   const fade = fadeOut(progress);
