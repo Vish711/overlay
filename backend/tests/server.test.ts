@@ -263,6 +263,9 @@ describe('browser server', { concurrency: 1 }, function () {
     assert.equal(onBob.to, bob.userId);
     assert.equal(onBob.toName, 'bob_whisper');
     assert.equal(onBob.action, 'sit');
+    assert.equal(typeof onBob.anim, 'number');
+    assert.ok(onBob.anim !== undefined && onBob.anim >= 0 && onBob.anim < 10);
+    assert.equal(typeof onBob.effect, 'boolean');
 
     const onAnn = await waitFor(annWin, function (msg) {
       return msg.type === 'send' && msg.text === 'sit please';

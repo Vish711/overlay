@@ -426,6 +426,10 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
   }
 
   const action = actionFromText(text);
+  // One roll for this line, for the hippo that person selected. Every screen uses it,
+  // so friends see the same move. The picture shows on about half of those lines.
+  const anim = Math.floor(Math.random() * 10);
+  const effect = Math.random() < 0.5;
   const heard: RoomMessage = {
     type: 'pet',
     id: pet.id,
@@ -438,7 +442,9 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
     roomId: pet.roomId,
     to: toId,
     toName: toName,
-    action: action
+    action: action,
+    anim: anim,
+    effect: effect
   };
   broadcastSome(world, ws.roomId, heard, ws.userId, toId);
   broadcastSome(world, ws.roomId, {

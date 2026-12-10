@@ -1,3 +1,5 @@
+import type { Mark } from './reactions.js';
+
 // Pixel pets: the MottoMotto hippos.
 //
 // Every hippo is a 32 by 32 picture made of characters.
@@ -341,4 +343,83 @@ export function drawPet(ctx: CanvasRenderingContext2D, shape: string, frame: num
     }
   }
   ctx.restore();
+}
+
+// Pictures that sit around a hippo: under it (puddle, dust) or over it (stars, moon, hearts).
+// groundX and groundY are its feet on the floor, not the hopped drawing position.
+export function drawMarks(ctx: CanvasRenderingContext2D, marks: Mark[], groundX: number, groundY: number, layer: 'under' | 'over'): void {
+  for (let i = 0; i < marks.length; i++) {
+    const mark = marks[i];
+    const under = mark.kind === 'puddle' || mark.kind === 'dust';
+    if (layer === 'under' ? !under : under) continue;
+    ctx.save();
+    ctx.translate(groundX + mark.dx, groundY + mark.dy);
+    ctx.globalAlpha = Math.max(0, Math.min(1, mark.alpha));
+    if (mark.kind === 'puddle') {
+      ctx.fillStyle = '#8ec4d4';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, mark.size, Math.max(3, mark.size * 0.28), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#f7fcfe';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(-mark.size * 0.15, -1, mark.size * 0.45, Math.max(2, mark.size * 0.1), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (mark.kind === 'dust') {
+      ctx.fillStyle = '#c8b6a4';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, mark.size, mark.size * 0.62, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (mark.kind === 'star') {
+      ctx.rotate(mark.rot);
+      ctx.fillStyle = '#f2d98b';
+      ctx.beginPath();
+      const spikes = 4;
+      for (let s = 0; s < spikes * 2; s++) {
+        const radius = s % 2 === 0 ? mark.size : mark.size * 0.4;
+        const ang = (s / (spikes * 2)) * Math.PI * 2 - Math.PI / 2;
+        const px = Math.cos(ang) * radius;
+        const py = Math.sin(ang) * radius;
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+    } else if (mark.kind === 'squiggle') {
+      ctx.strokeStyle = '#3d322b';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-mark.size / 2, 0);
+      ctx.quadraticCurveTo(0, -7 * mark.rot, mark.size / 2, 2 * mark.rot);
+      ctx.stroke();
+    } else if (mark.kind === 'speed') {
+      ctx.strokeStyle = '#3d322b';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      const dir = mark.rot < 0 ? -1 : 1;
+      for (let line = 0; line < 3; line++) {
+        const y = (line - 1) * 5;
+        ctx.beginPath();
+        ctx.moveTo(dir * -mark.size / 2, y);
+        ctx.lineTo(dir * mark.size / 2, y);
+        ctx.stroke();
+      }
+    } else if (mark.kind === 'moon') {
+      ctx.fillStyle = '#f2d98b';
+      ctx.beginPath();
+      ctx.arc(0, 0, mark.size, 0.5, Math.PI * 1.7, false);
+      ctx.arc(mark.size * 0.4, -mark.size * 0.15, mark.size * 0.78, Math.PI * 1.5, 0.7, true);
+      ctx.fill();
+    } else {
+      const size = mark.size;
+      ctx.fillStyle = '#d9a5a0';
+      ctx.beginPath();
+      ctx.moveTo(0, size * 0.9);
+      ctx.bezierCurveTo(-size * 1.3, 0, -size * 0.6, -size * 0.9, 0, -size * 0.25);
+      ctx.bezierCurveTo(size * 0.6, -size * 0.9, size * 1.3, 0, 0, size * 0.9);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
 }

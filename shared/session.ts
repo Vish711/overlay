@@ -58,6 +58,8 @@ function createPet(msg: PetNote, env: ScreenEnv): Pet {
     userName: msg.userName || 'player',
     text: msg.text || '',
     toName: msg.toName || '',
+    anim: msg.text ? takeAnim(msg.anim) : undefined,
+    effect: msg.text ? msg.effect === true : false,
     speechUntil: msg.text ? now + SPEECH_MS : 0,
     talkUntil: msg.text ? now + TALK_MS : 0,
     focusId: '',
@@ -104,7 +106,20 @@ function giveSpeech(pet: Pet, msg: PetNote, now: number): void {
     pet.speechUntil = now + SPEECH_MS;
     pet.talkUntil = now + TALK_MS;
     pet.state = 'talk';
+    pet.anim = takeAnim(msg.anim);
+    pet.effect = msg.effect === true;
+  } else {
+    pet.anim = undefined;
+    pet.effect = false;
   }
+}
+
+// One of the 10 talk moves, or nothing if the line did not name one.
+function takeAnim(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !isFinite(value)) return undefined;
+  const index = Math.floor(value);
+  if (index < 0 || index > 9) return undefined;
+  return index;
 }
 
 function trim(session: Session): void {
@@ -122,7 +137,9 @@ function asNote(msg: RoomMessage): PetNote {
     userId: msg.userId || '',
     userName: msg.userName || 'player',
     text: msg.text || '',
-    toName: msg.toName || ''
+    toName: msg.toName || '',
+    anim: takeAnim(msg.anim),
+    effect: msg.effect === true
   };
 }
 
