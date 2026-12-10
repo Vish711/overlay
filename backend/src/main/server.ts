@@ -30,7 +30,8 @@ import type { Store } from '../backend/store.js';
 import { createAccount, checkLogin, createSession, accountForToken } from '../backend/accounts.js';
 import { checkBox, listBoxes, addBox, updateBox, removeBox, clearBoxes } from '../backend/boxes.js';
 import { checkHome, listHomes, setHome, HOME_SLOTS } from '../backend/homes.js';
-import { advancePets, type RoundPet } from '../backend/planner/rounds.js';
+import { advancePets, petsAtTick, type RoundPet } from '../backend/planner/rounds.js';
+import type { Plan } from '../backend/planner/types.js';
 import { checkScreen, homeSlots, homesShortMessage, planRound, routesOf, RETRY_MS, syncPets, TICK_MS, type Screen } from '../backend/world.js';
 
 export const DEFAULT_PORT = 55556;
@@ -107,6 +108,9 @@ interface PersonSocket extends WebSocket {
   // The timer that starts the next round.
   roundTimer?: ReturnType<typeof setTimeout>;
   roundGen?: number;   // bumped when rounds stop, so a round still in progress can tell it is stale
+  // The routes last sent to this window, and when. If a box changes partway through, the next
+  // round starts each pet from where it is on these routes now.
+  lastRound?: { plan: Plan; sentAt: number };
   // The last home warning sent to this window, so it isn't repeated every round.
   homeAlert?: string;
   // When this window's recent chat lines were sent, for the flood limit.
@@ -567,6 +571,7 @@ async function handleBox(world: World, ws: PersonSocket, msg: RoomMessage): Prom
     return;
   }
   await sendBoxesToAccount(world, accountId);
+  replanAccount(world, accountId);
 }
 
 // Records which account a window belongs to.
@@ -603,7 +608,36 @@ function stopRounds(ws: PersonSocket): void {
   if (ws.roundTimer) clearTimeout(ws.roundTimer);
   ws.roundTimer = undefined;
   ws.pets = undefined;
+  ws.lastRound = undefined;
   ws.homeAlert = undefined;
+}
+
+// A box changed, so the routes this window is walking may cross it. Stop the round now and
+// plan a new one that starts every pet from where it is on its route at this moment. A pet
+// the box now covers starts from the closest free square, and the browser poofs it there.
+// Does nothing for a window whose rounds are not running.
+function replanNow(world: World, ws: PersonSocket): void {
+  if (!ws.roomId || !ws.accountId || !ws.screen) return;
+  if (!ws.roundTimer && !ws.lastRound) return;
+  if (ws.pets && ws.lastRound) {
+    const tick = Math.floor((Date.now() - ws.lastRound.sentAt) / TICK_MS);
+    ws.pets = petsAtTick(ws.pets, ws.lastRound.plan, tick);
+  }
+  // A round still being planned would start from the old spots, so make it stale.
+  ws.roundGen = (ws.roundGen || 0) + 1;
+  if (ws.roundTimer) clearTimeout(ws.roundTimer);
+  ws.roundTimer = undefined;
+  runRoundSafely(world, ws);
+}
+
+// Plans again for every window of this account that is walking rounds. Each window plans
+// with its own account's boxes, so only this account's windows are affected.
+function replanAccount(world: World, accountId: string): void {
+  const sockets = world.accountSockets.get(accountId);
+  if (!sockets) return;
+  for (const ws of sockets) {
+    if (ws.readyState === WebSocket.OPEN) replanNow(world, ws);
+  }
 }
 
 // Plans one round for this window, sends it, and schedules the next round.
@@ -647,8 +681,9 @@ async function runRoundFor(world: World, ws: PersonSocket): Promise<void> {
     return;
   }
 
-  // The round ran, so every pet is now at its destination.
-  ws.pets = advancePets(pets, result.destinations);
+  // The round ran, so every pet is now at its destination, or where its walk ended.
+  ws.pets = advancePets(pets, result.destinations, result.plan);
+  ws.lastRound = { plan: result.plan, sentAt: Date.now() };
   send(ws, {
     type: 'round',
     round: { tickMs: TICK_MS, endTick: result.endTick, routes: routesOf(result.plan) }

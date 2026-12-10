@@ -409,6 +409,42 @@ describe('browser server', { concurrency: 1 }, function () {
     win.close();
   });
 
+  test('a box drawn on a walking pet starts a new round at once, from outside the box', async function () {
+    const zed = await signUp('zed_box_round');
+    const win = await connect();
+    win.send(JSON.stringify({ type: 'account', token: zed.token, screen: { width: 200, height: 100 } }));
+    win.send(JSON.stringify({ type: 'home-set', home: { slot: 0, x: 0.1, y: 0.5 } }));
+    win.send(JSON.stringify({ type: 'home-set', home: { slot: 1, x: 0.85, y: 0.5 } }));
+    win.send(joinMsg(zed.token, 'box-round-room'));
+    const first = (await waitFor(win, 'round')).round!;
+    // Without a box change, the next round would come when this one ends.
+    const endsAt = Date.now() + first.endTick * first.tickMs;
+    assert.deepEqual(first.routes[0].cells[0], { col: 1, row: 2 });
+
+    // A second window of Zed's, signed in but not in a room, walks no rounds.
+    const spare = await connect();
+    spare.send(JSON.stringify({ type: 'account', token: zed.token }));
+    await waitFor(spare, 'boxes');
+
+    // A box over the left three columns (pixels 0 to 59), right where the pet is starting out.
+    const rounds = win.inbox.filter(function (m) { return m.type === 'round'; }).length;
+    win.send(JSON.stringify({ type: 'box-add', box: { x: 0, y: 0, w: 60, h: 100 } }));
+    const second = (await waitFor(win, function (msg) {
+      return msg.type === 'round' && win.inbox.filter(function (m) { return m.type === 'round'; }).indexOf(msg) >= rounds;
+    }, 1500)).round!;
+    assert.ok(Date.now() < endsAt, 'the new round came before the old one would have ended');
+
+    const route = second.routes.find(function (r) { return r.petId === zed.userId; })!;
+    // The pet was in column 1 or 2. The closest free square is in column 3, same row.
+    assert.deepEqual(route.cells[0], { col: 3, row: 2 });
+    for (const cell of route.cells) assert.ok(cell.col >= 3, 'stepped into the box at ' + JSON.stringify(cell));
+
+    await new Promise(function (resolve) { setTimeout(resolve, 100); });
+    assert.equal(spare.inbox.some(function (m) { return m.type === 'round'; }), false);
+    win.close();
+    spare.close();
+  });
+
   test('a window is warned when its room has more pets than homes', async function () {
     const tom = await signUp('tom_short');
     const tomWin = await connect();
