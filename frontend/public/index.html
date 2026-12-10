@@ -218,14 +218,6 @@
     .pet-item.selected { border-color: var(--rose); box-shadow: 0 0 0 3px var(--rose-soft); }
     .pet-item.selected .pet-canvas-wrap { background-color: var(--rose-soft); }
     .hint { color: var(--muted); font-size: 12.5px; margin-bottom: 10px; line-height: 1.5; }
-    .chat-log {
-      max-height: 160px;
-      overflow-y: auto;
-      margin-bottom: 8px;
-      font-size: 13px;
-    }
-    .chat-line { padding: 7px 0; border-bottom: 1px dashed var(--line); }
-    .who { display: block; color: var(--primary-dark); font-size: 12px; font-weight: 800; margin-bottom: 2px; }
     html.desktop .stage-wrap,
     html.desktop #hide-all {
       display: none !important;
@@ -276,32 +268,8 @@
       box-shadow: none;
     }
     button.fullpage:hover { background: none; text-decoration: underline; transform: none; }
-    .composer {
-      position: fixed;
-      z-index: 6;
-      pointer-events: auto;
-      display: flex;
-      gap: 6px;
-      width: 340px;
-      padding: 6px;
-      background: rgba(255, 250, 243, 0.97);
-      border: 1.5px solid var(--line);
-      border-radius: 999px;
-      box-shadow: 0 8px 24px rgba(74, 63, 56, 0.16);
-    }
-    .composer select {
-      width: 108px;
-      background: var(--field);
-      color: var(--text);
-      border: 1.5px solid var(--line);
-      border-radius: 999px;
-      padding: 6px 10px;
-      font: inherit;
-      font-size: 13px;
-    }
-    .composer[hidden] { display: none; }
-    .composer input { margin: 0; flex: 1; padding: 8px 12px; border-radius: 999px; }
-    .composer button { flex: 0; padding: 8px 14px; }
+    /* Room for the chat box, which starts in the bottom-left corner. */
+    .container { padding-bottom: 120px; }
   </style>
 </head>
 <body>
@@ -357,13 +325,6 @@
 
     <div class="stage-wrap">
       <canvas id="stage"></canvas>
-      <form id="composer" class="composer" hidden>
-        <select id="pet-to" aria-label="Send to">
-          <option value="">Everyone</option>
-        </select>
-        <input id="pet-line" maxlength="80" placeholder="Message" autocomplete="off" />
-        <button id="pet-send" type="submit">Send</button>
-      </form>
       <div id="stage-note" class="stage-note"></div>
     </div>
 
@@ -376,7 +337,7 @@
 
     <div class="card">
       <h2>Your pet</h2>
-      <p class="hint">Click a hippo to pick it. It floats over this whole window. In the box under your hippo, choose Everyone or one person. Type sit, come, run, or dance to give it commands. Anything else is a message your hippo says.</p>
+      <p class="hint">Click a hippo to pick it. It floats over this whole window. In the chat box in the bottom-left corner (drag its hippo to move it), choose Everyone or one person. Type sit, come, run, or dance to give it commands. Anything else is a message your hippo says.</p>
       <div id="pet-list" class="pet-grid"></div>
       <div class="btn-row" style="margin-top: 10px;">
         <button id="clear-pets" type="button">Hide my pet</button>
@@ -390,11 +351,6 @@
         <button id="set-homes" type="button">Set homes</button>
       </div>
       <p class="hint" style="margin-top: 8px; margin-bottom: 0;">Obstacles are boxes that hippos will avoid. They are saved to your account, so they are still there after a refresh.</p>
-    </div>
-
-    <div class="card">
-      <h2>Activity</h2>
-      <div id="chat-log" class="chat-log"></div>
     </div>
   </div>
   <script type="module" src="/js/client.js"></script>

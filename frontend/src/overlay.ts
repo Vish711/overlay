@@ -6,6 +6,7 @@
 // back, and the room page moves to match.
 
 import { attach, type BoxChange } from './stage.js';
+import { createChatPanel, type ChatPanel } from './chat-panel.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import { socketUrl } from '../../shared/server-url.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
@@ -31,6 +32,9 @@ const hideAllBtn = mustEl('hide-all');
 const doneBtn = mustEl('done-edit');
 // True while the desktop app has drawing or homes on, so the window takes the mouse.
 let editing = false;
+// The chat box, in the desktop app only. A browser tab at /overlay has the room page
+// next to it, and that page has its own chat box.
+let chat: ChatPanel | null = null;
 
 const view = attach(canvas, {
   note: mustEl('stage-note'),
@@ -67,12 +71,36 @@ if (desktop) {
 
   // Drawing and homes need the whole screen, so the main process has already
   // stopped the click-through. Turn the edit modes on here and off again.
+  // Lines typed here go to the room window, which is signed in and sends them. The
+  // app gives this window the keyboard only after a click on the typing line, and only
+  // while the pointer is on the chat box, so keys meant for other apps stay there.
+  const panel = createChatPanel({
+    storageKey: 'overlay-chat-desktop',
+    onSend: function (text, to) {
+      control.sendChat(text, to);
+      return true;
+    },
+    keyboard: {
+      request: function () { return control.requestKeyboard(); },
+      release: function () { control.releaseKeyboard(); }
+    },
+    // Forgotten typing hands the keyboard back after half a minute.
+    idleReleaseMs: 30000,
+    // Runs during createChatPanel too, before `chat` is set; the area is sent just below.
+    onLayout: function () { if (chat) control.setChatArea(chat.area()); }
+  });
+  chat = panel;
+  control.setChatArea(panel.area());
+  control.onChatNote(function (text) { panel.showNote(text); });
+
   control.onEditMode(function (mode) {
     editing = mode !== 'off';
     view.setDrawMode(mode === 'draw');
     view.setHomesMode(mode === 'homes');
     doneBtn.hidden = !editing;
     doneBtn.textContent = mode === 'draw' ? 'Done drawing' : 'Done setting homes';
+    // Drawing and homes use the whole screen, so the chat box steps aside meanwhile.
+    panel.setVisible(!editing);
   });
   doneBtn.addEventListener('click', function () {
     control.setEditMode('off');
@@ -80,7 +108,9 @@ if (desktop) {
 
   const check = function (event: MouseEvent): void {
     if (editing) return;
-    const holds = view.holdsPointer(event);
+    // The window takes the mouse only over a pet or the chat box. Everywhere else,
+    // clicks go to the apps underneath.
+    const holds = view.holdsPointer(event) || panel.isDragging() || panel.contains(event.clientX, event.clientY);
     if (holds === holding) return;
     holding = holds;
     control.setClickThrough(!holds);
@@ -90,6 +120,18 @@ if (desktop) {
   // The stage's own mouseup listener runs first and ends the drag, so
   // this sees the pointer as it is after the drop.
   window.addEventListener('mouseup', check);
+}
+
+// The chat box needs to know whether its owner is in a room, and who else is, so a
+// line can go to one person.
+function showChat(panel: ChatPanel, msg: RoomMessage): void {
+  const saved = loadState();
+  const myId = saved ? saved.userId : '';
+  if (msg.type === 'watching') {
+    panel.setReady(!!msg.roomId, 'Join a room in the MottoMotto window to chat.');
+    if (!msg.roomId) panel.setPeople([], myId);
+  }
+  if (msg.type === 'presence') panel.setPeople(msg.users || [], myId);
 }
 
 function sendJson(msg: object): void {
@@ -170,6 +212,7 @@ function connect(): void {
     // The server sends the account's homes after every change. The stage needs them
     // to keep a dropped home where it was dropped.
     if (msg.type === 'homes') view.setHomes(msg.homes || []);
+    if (chat) showChat(chat, msg);
     view.apply(msg);
   };
   socket.onclose = function () {

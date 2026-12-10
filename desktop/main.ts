@@ -1,7 +1,8 @@
 // Desktop app. Opens two windows from the room server: the room page, and a
 // clear full-screen overlay that floats above other apps. Pet messages go
-// through the server's WebSocket, the same as in a browser. IPC here is only
-// window control.
+// through the server's WebSocket, the same as in a browser. IPC here is
+// window control, plus handing chat lines from the overlay's chat box to the
+// room window, which is the one signed in to the room.
 //
 // Which server: the hosted one on Fly.io by default, so people on different
 // networks share rooms. OVERLAY_SERVER_URL=local starts the server inside this
@@ -95,8 +96,96 @@ function openOverlayWindow(): void {
   // forward still sends mousemove, so the page can tell when it is.
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
   overlayWin.loadURL(ROOM_URL + 'overlay');
-  overlayWin.on('closed', function () { overlayWin = null; });
+  // Clicking any other app ends typing in the chat box straight away.
+  overlayWin.on('blur', releaseKeyboard);
+  overlayWin.on('closed', function () {
+    overlayWin = null;
+    chatArea = null;
+  });
 }
+
+// ----- The overlay's chat box -----
+//
+// The overlay floats above every app, so it must never take keys meant for them. It
+// starts unable to take the keyboard (focusable: false). It may take it only when the
+// page asks while the pointer really is on the chat box, which this process checks
+// itself, and it gives it back as soon as the person clicks anywhere else.
+
+interface Area { x: number; y: number; w: number; h: number; }
+
+// A real chat box is never bigger than this. A page claiming a bigger area could
+// otherwise take the keyboard wherever the pointer happened to be.
+const MAX_CHAT_AREA = { w: 520, h: 560 };
+let chatArea: Area | null = null;
+
+function checkArea(value: unknown): Area | null {
+  if (!value || typeof value !== 'object') return null;
+  const area = value as { x?: unknown; y?: unknown; w?: unknown; h?: unknown };
+  const nums = [area.x, area.y, area.w, area.h];
+  for (let i = 0; i < nums.length; i++) {
+    if (typeof nums[i] !== 'number' || !Number.isFinite(nums[i])) return null;
+  }
+  const result = { x: area.x as number, y: area.y as number, w: area.w as number, h: area.h as number };
+  if (result.w <= 0 || result.h <= 0 || result.w > MAX_CHAT_AREA.w || result.h > MAX_CHAT_AREA.h) return null;
+  return result;
+}
+
+function pointerOnChat(): boolean {
+  if (!overlayWin || !chatArea || !overlayWin.isVisible()) return false;
+  const cursor = screen.getCursorScreenPoint();
+  const bounds = overlayWin.getBounds();
+  const x = cursor.x - bounds.x;
+  const y = cursor.y - bounds.y;
+  const slack = 4;
+  return x >= chatArea.x - slack && x <= chatArea.x + chatArea.w + slack &&
+    y >= chatArea.y - slack && y <= chatArea.y + chatArea.h + slack;
+}
+
+function releaseKeyboard(): void {
+  if (!overlayWin) return;
+  if (overlayWin.isFocused()) overlayWin.blur();
+  if (overlayWin.isFocusable()) {
+    overlayWin.setFocusable(false);
+    // Changing focusability can drop the window below others on some systems.
+    overlayWin.setAlwaysOnTop(true, 'screen-saver');
+  }
+}
+
+ipcMain.on('chat:area', function (event, area) {
+  if (!overlayWin || event.sender !== overlayWin.webContents) return;
+  chatArea = checkArea(area);
+  if (!chatArea) releaseKeyboard();
+});
+
+ipcMain.handle('chat:keyboard', function (event, want) {
+  if (!overlayWin || event.sender !== overlayWin.webContents) return false;
+  if (want !== true) {
+    releaseKeyboard();
+    return false;
+  }
+  if (!pointerOnChat()) return false;
+  overlayWin.setFocusable(true);
+  overlayWin.focus();
+  return true;
+});
+
+// A line typed in the overlay's chat box. The overlay can't send to the room (the
+// server ignores lines from overlays), so the signed-in room window sends it.
+ipcMain.on('chat:send', function (event, text, to) {
+  if (!overlayWin || !roomWin || event.sender !== overlayWin.webContents) return;
+  if (typeof text !== 'string' || typeof to !== 'string') return;
+  const line = text.trim();
+  if (!line || line.length > 200) return;
+  if (to && !/^[a-zA-Z0-9-]{1,40}$/.test(to)) return;
+  roomWin.webContents.send('chat:line', line, to);
+});
+
+// A note from the room window (sent, slow down, someone joined) for the chat box.
+ipcMain.on('chat:note', function (event, text) {
+  if (!overlayWin || !roomWin || event.sender !== roomWin.webContents) return;
+  if (typeof text !== 'string') return;
+  overlayWin.webContents.send('chat:note', text.slice(0, 200));
+});
 
 // Registered once. Each handler only answers the window it belongs to.
 ipcMain.on('overlay:click-through', function (event, on) {
@@ -125,8 +214,12 @@ ipcMain.on('overlay:edit', function (event, mode) {
 ipcMain.handle('overlay:toggle', function (event) {
   if (!roomWin || event.sender !== roomWin.webContents) return false;
   if (!overlayWin) return false;
-  if (overlayWin.isVisible()) overlayWin.hide();
-  else overlayWin.showInactive();
+  if (overlayWin.isVisible()) {
+    releaseKeyboard();
+    overlayWin.hide();
+  } else {
+    overlayWin.showInactive();
+  }
   return overlayWin.isVisible();
 });
 

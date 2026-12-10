@@ -12,6 +12,7 @@
 
 import { attach } from './stage.js';
 import type { BoxChange } from './stage.js';
+import { createChatPanel, type ChatPanel } from './chat-panel.js';
 import type { SavedHome } from '../../shared/home-spots.js';
 import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
 import type { Animal } from '../../shared/sprites.js';
@@ -38,20 +39,22 @@ const useServerBtn = mustEl('use-server');
 const roomInfo = mustEl('room-info');
 const note = mustEl('note');
 const friendsDiv = mustEl('friends');
-const chatLog = mustEl('chat-log');
 const statusDot = mustEl('status-dot');
 const statusText = mustEl('status');
 const clearBtn = mustEl('clear-pets');
-// True after Hide my pet, until the pet comes back.
+// True while your pet is out of the room: after Hide my pet, or after a right-click on
+// it (here or on the desktop overlay), until it comes back.
 let petHidden = false;
+
+function setPetHidden(hidden: boolean): void {
+  petHidden = hidden;
+  clearBtn.textContent = hidden ? 'Show my pet' : 'Hide my pet';
+}
 const hideAllBtn = mustEl('hide-all');
 const drawBtn = mustEl('draw-obstacles');
 const homesBtn = mustEl('set-homes');
 const fillBtn = mustEl('fill-screen');
 const petList = mustEl('pet-list');
-const composer = mustEl('composer') as HTMLFormElement;
-const lineInput = mustInput('pet-line');
-const toSelect = mustEl('pet-to') as HTMLSelectElement;
 const stageCanvas = mustEl('stage') as HTMLCanvasElement;
 
 const remembered = loadState();
@@ -63,6 +66,29 @@ let myToken = remembered && remembered.token ? remembered.token : '';
 let lanHint = '';
 let chosen = pets[0];
 let lineFocused = false;
+// Who the next line goes to, when this window has no chat box of its own (the desktop
+// app, whose chat box is on the overlay). Empty means everyone.
+let sendToId = '';
+// People in the room, to check where a line from the desktop overlay may go.
+let roomPeople: Array<{ id: string; name: string }> = [];
+
+// The chat box, in the bottom-left corner of the page. Lines show up as speech bubbles. The desktop app shows its chat
+// box on the full-screen overlay instead, so this window has none there.
+const chat: ChatPanel | null = window.overlayApp ? null : createChatPanel({
+  storageKey: 'overlay-chat-room',
+  onSend: function (text, to) { return sendText(text, to); },
+  onTyping: function (typing) { lineFocused = typing; }
+});
+if (chat) chat.onToChange(function () { markSendTo(); });
+
+function getSendTo(): string {
+  return chat ? chat.getTo() : sendToId;
+}
+
+function setSendTo(id: string): void {
+  if (chat) chat.setTo(id);
+  else sendToId = id;
+}
 
 if (remembered && remembered.name) nameInput.value = remembered.name;
 if (remembered && remembered.roomId) roomInput.value = remembered.roomId;
@@ -89,9 +115,6 @@ const stage = attach(stageCanvas, {
       if (pet.stateUntil > Date.now()) return false;
     }
     return lineFocused && pet.userId === myId;
-  },
-  onFrame: function (list) {
-    placeComposer(findMine(list));
   },
   onCycle: function (pet) {
     if (pet.userId !== myId) return;
@@ -214,21 +237,6 @@ function saveHome(x: number, y: number): void {
   });
 }
 
-function placeComposer(pet: Pet | null): void {
-  if (!pet) {
-    composer.hidden = true;
-    return;
-  }
-  const canvas = stageCanvas;
-  const drawX = pet.drawX != null ? pet.drawX : pet.x;
-  const drawY = pet.drawY != null ? pet.drawY : pet.y;
-  const left = Math.max(8, Math.min(canvas.width - 360, drawX + pet.width / 2 - 170));
-  const top = Math.max(8, Math.min(canvas.height - 52, drawY + pet.height - 18));
-  composer.hidden = false;
-  composer.style.left = left + 'px';
-  composer.style.top = top + 'px';
-}
-
 function setConnected(on: boolean): void {
   statusDot.className = on ? 'dot connected' : 'dot disconnected';
   statusText.textContent = on ? 'Connected' : 'Disconnected';
@@ -236,6 +244,15 @@ function setConnected(on: boolean): void {
 
 function showNote(text: string): void {
   note.textContent = text || '';
+  if (!text) return;
+  if (chat) chat.showNote(text);
+  // In the desktop app the chat box is on the overlay, so it shows the note there too.
+  if (window.overlayApp) window.overlayApp.chatNote(text);
+}
+
+// The chat box can send only while this window is in a room.
+function showChatReady(): void {
+  if (chat) chat.setReady(inRoom(), myToken ? 'Join a room to chat.' : 'Sign in and join a room to chat.');
 }
 
 function inRoom(): boolean {
@@ -371,10 +388,11 @@ signOutBtn.addEventListener('click', function () {
   stage.setObstacles([]);
   updateState({ token: '', username: '', userId: '' });
   showAccount();
+  showChatReady();
 });
 showAccount();
 
-function showPet(text: string): boolean {
+function showPet(text: string, to?: string): boolean {
   if (!requireRoom()) return false;
   const payload: RoomMessage = {
     type: 'pet',
@@ -383,16 +401,13 @@ function showPet(text: string): boolean {
     shape: chosen.shape,
     color: chosen.color
   };
-  if (text && toSelect.value) payload.to = toSelect.value;
+  if (text && to) payload.to = to;
   return sendJson(payload);
 }
 
 function choosePet(pet: Animal): void {
   chosen = pet;
-  if (petHidden) {
-    petHidden = false;
-    clearBtn.textContent = 'Hide my pet';
-  }
+  if (petHidden) setPetHidden(false);
   markSelected();
   updateState({
     userId: myId,
@@ -403,76 +418,47 @@ function choosePet(pet: Animal): void {
   if (inRoom()) showPet('');
 }
 
-function sendLine(): void {
-  const text = lineInput.value.trim();
+// Sends one line from the chat box, here or on the desktop overlay. A line can go
+// only to someone who is in the room now; anything else goes to everyone.
+function sendText(text: string, to: string): boolean {
   if (!text) {
     showNote('Type a line for your pet to say.');
-    return;
+    return false;
   }
-  if (showPet(text)) {
-    lineInput.value = '';
-    showNote(chosen.name + ' is saying it. ' + sendToNote());
+  const target = to && to !== myId && roomPeople.some(function (user) { return user.id === to; }) ? to : '';
+  if (showPet(text, target)) {
+    showNote(chosen.name + ' is saying it. ' + sendToNote(target));
+    return true;
   }
+  return false;
 }
 
-function addChat(msg: RoomMessage): void {
-  const row = document.createElement('div');
-  row.className = 'chat-line';
-  const who = document.createElement('span');
-  who.className = 'who';
-  let title = msg.userName || 'player';
-  if (msg.pet) title = title + ' · ' + msg.pet.name;
-  if (msg.toName) title = title + ' to ' + msg.toName;
-  else if (msg.pet) title = title + ' · Ready';
-  if (msg.action && msg.action !== 'say') title = title + ' · ' + msg.action;
-  who.textContent = title;
-  const body = document.createElement('span');
-  body.textContent = msg.text || '';
-  row.appendChild(who);
-  row.appendChild(body);
-  chatLog.appendChild(row);
-  while (chatLog.children.length > 80) {
-    const first = chatLog.firstChild;
-    if (first) chatLog.removeChild(first);
+function nameOf(id: string): string {
+  for (let i = 0; i < roomPeople.length; i++) {
+    if (roomPeople[i].id === id) return roomPeople[i].name || id;
   }
-  chatLog.scrollTop = chatLog.scrollHeight;
+  return 'them';
 }
 
-function sendToNote(): string {
-  if (!toSelect.value) return 'Sending to everyone.';
-  const option = toSelect.options[toSelect.selectedIndex];
-  const name = option ? option.text : 'them';
-  return 'Sending to ' + name + '.';
+function sendToNote(to: string): string {
+  if (!to) return 'Sending to everyone.';
+  return 'Sending to ' + nameOf(to) + '.';
 }
 
 function markSendTo(): void {
+  const to = getSendTo();
   const chips = friendsDiv.querySelectorAll('button');
   for (let i = 0; i < chips.length; i++) {
     const chip = chips[i];
-    chip.classList.toggle('selected', !!toSelect.value && chip.dataset.id === toSelect.value);
+    chip.classList.toggle('selected', !!to && chip.dataset.id === to);
   }
 }
 
 function renderFriends(users: Array<{ id: string; name: string }> | undefined): void {
   const list = users || [];
-  const current = toSelect.value;
-  toSelect.textContent = '';
-  const everyone = document.createElement('option');
-  everyone.value = '';
-  everyone.textContent = 'Everyone';
-  toSelect.appendChild(everyone);
-  for (let i = 0; i < list.length; i++) {
-    if (list[i].id === myId) continue;
-    const option = document.createElement('option');
-    option.value = list[i].id;
-    option.textContent = list[i].name || list[i].id;
-    toSelect.appendChild(option);
-  }
-  let stillThere = false;
-  for (let i = 0; i < toSelect.options.length; i++) {
-    if (toSelect.options[i].value === current) stillThere = true;
-  }
-  toSelect.value = stillThere ? current : '';
+  roomPeople = list.slice();
+  if (chat) chat.setPeople(list, myId);
+  else if (sendToId && !list.some(function (user) { return user.id === sendToId; })) sendToId = '';
 
   friendsDiv.textContent = '';
   if (list.length === 0) {
@@ -492,10 +478,9 @@ function renderFriends(users: Array<{ id: string; name: string }> | undefined): 
     chip.textContent = user.id === myId ? label + ' (you)' : label;
     if (user.id !== myId) {
       chip.addEventListener('click', function () {
-        if (toSelect.value === user.id) toSelect.value = '';
-        else toSelect.value = user.id;
+        setSendTo(getSendTo() === user.id ? '' : user.id);
         markSendTo();
-        showNote(sendToNote());
+        showNote(sendToNote(getSendTo()));
       });
     }
     friendsDiv.appendChild(chip);
@@ -526,11 +511,13 @@ function connect(): void {
   socket.addEventListener('open', function () {
     setConnected(true);
     showNote('');
+    showChatReady();
     sendAccountBind();
     if (joinedRoom) sendJoin(joinedRoom);
   });
   socket.addEventListener('close', function () {
     setConnected(false);
+    showChatReady();
     setTimeout(connect, 1000);
   });
   socket.addEventListener('message', function (event) {
@@ -558,16 +545,22 @@ function onMessage(msg: RoomMessage): void {
     });
     describeRoom();
     showNote('');
+    showChatReady();
     showPet('');
   }
   if (msg.type === 'pet' || msg.type === 'snapshot' || msg.type === 'remove') {
     stage.apply(msg);
   }
+  // The server says when your pet leaves or comes back, whichever window did it, so the
+  // button always matches what is on the screen.
+  if (msg.type === 'remove' && (msg.id === myId || (msg.all && msg.userId === myId))) {
+    setPetHidden(true);
+  }
+  if (msg.type === 'pet' && msg.userId === myId && petHidden) {
+    setPetHidden(false);
+  }
   if (msg.type === 'presence') {
     renderFriends(msg.users);
-  }
-  if (msg.type === 'send') {
-    addChat(msg);
   }
   if (msg.type === 'user_joined' && msg.user && msg.user.id !== myId) {
     showNote(msg.user.name + ' joined.');
@@ -600,37 +593,24 @@ leaveBtn.addEventListener('click', function () {
   stage.session.roomId = null;
   stage.session.pets = [];
   stage.setRound(null);
-  composer.hidden = true;
   updateState({ roomId: '' });
   describeRoom();
   renderFriends([]);
+  showChatReady();
   showNote('You left the room. Your pet is hidden.');
 });
-
-composer.addEventListener('submit', function (event) {
-  event.preventDefault();
-  sendLine();
-});
-toSelect.addEventListener('change', function () {
-  markSendTo();
-  showNote(sendToNote());
-});
-lineInput.addEventListener('focus', function () { lineFocused = true; });
-lineInput.addEventListener('blur', function () { lineFocused = false; });
 
 clearBtn.addEventListener('click', function () {
   if (!requireRoom()) return;
   if (petHidden) {
     // Bring the pet back with the animal you already picked.
-    petHidden = false;
-    clearBtn.textContent = 'Hide my pet';
+    setPetHidden(false);
     showPet('');
     showNote('Your pet is back.');
     return;
   }
   sendJson({ type: 'remove', all: true });
-  petHidden = true;
-  clearBtn.textContent = 'Show my pet';
+  setPetHidden(true);
   showNote('Your pet is hidden.');
 });
 
@@ -733,13 +713,18 @@ if (desktop) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'fullpage';
-  btn.textContent = 'Hide desktop pets';
+  btn.textContent = 'Hide desktop pets and chat';
   btn.addEventListener('click', function () {
     control.toggleOverlay().then(function (visible) {
-      btn.textContent = visible ? 'Hide desktop pets' : 'Show desktop pets';
+      btn.textContent = visible ? 'Hide desktop pets and chat' : 'Show desktop pets and chat';
     });
   });
   link.replaceWith(btn);
+  // Lines typed in the overlay's chat box. The overlay can't send to the room itself,
+  // so it hands them to this window, which is signed in, and sends them from here.
+  control.onChatSend(function (text, to) {
+    sendText(String(text), String(to));
+  });
 }
 
 connect();
