@@ -4,9 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildGrid, cellKey, isBlocked } from '../src/backend/planner/grid.js';
-import {
-  advancePets, nearestOpenCell, petsAtTick, runRound, startCells, type HomeSpot, type RoundPet
-} from '../src/backend/planner/rounds.js';
+import { advancePets, runRound, type HomeSpot, type RoundPet } from '../src/backend/planner/rounds.js';
+import { nearestOpenCell, startCells } from '../src/backend/planner/starts.js';
+import { afterRound, stopPartway } from '../src/backend/round-state.js';
 import { findFirstConflict } from '../src/backend/planner/conflicts.js';
 import type { Box } from '../../shared/obstacles.js';
 import type { Cell, Plan } from '../src/backend/planner/types.js';
@@ -160,7 +160,7 @@ test('several pets in one box all come out, and their routes never collide', fun
   assert.equal(firsts.size, 3, 'each pet starts on its own square');
 });
 
-// ---- Where the next round starts ----
+// ---- Where the next round starts (round-state.ts) ----
 
 test('a pet that wandered starts the next round where its walk ended, not back at its home', function () {
   const grid = buildGrid(100, 100, []);
@@ -169,41 +169,102 @@ test('a pet that wandered starts the next round where its walk ended, not back a
   const first = runRound(grid, pets, homes, budget, seeded(1));
   assert.deepEqual(first.wanderers, ['cat']);
   const walk = first.plan!.get('cat')!;
-  const next = advancePets(pets, first.destinations, first.plan);
+  const next = afterRound(pets, first);
   assert.deepEqual(next[0].at, walk[walk.length - 1]);
   assert.equal(next[0].slot, 1, 'its home slot does not change');
   const second = runRound(grid, next, homes, budget, seeded(2));
   assert.deepEqual(second.plan!.get('cat')![0], walk[walk.length - 1]);
 });
 
-test('a pet that reached a home starts the next round at that home', function () {
+test('a round of wandering counts as a round away, so the pet may go back to its own home next', function () {
+  // Two homes. The pet is at home 1, away from its own home 0 for one round: it has nowhere it
+  // may go, so it wanders. That wander counts, so next round its own home is open again.
   const grid = buildGrid(100, 100, []);
   const homes: HomeSpot[] = [{ slot: 0, cell: { col: 0, row: 0 } }, { slot: 1, cell: { col: 4, row: 0 } }];
-  const pets: RoundPet[] = [{ id: 'cat', ownSlot: 0, slot: 0, roundsAway: 0, at: { col: 2, row: 3 } }];
-  const result = runRound(grid, pets, homes, budget, seeded(1));
-  assert.equal(result.destinations.get('cat'), 1);
-  const next = advancePets(pets, result.destinations, result.plan);
-  assert.equal(next[0].slot, 1);
-  assert.equal(next[0].at, undefined);
+  const pets: RoundPet[] = [{ id: 'cat', ownSlot: 0, slot: 1, roundsAway: 1 }];
+  const first = runRound(grid, pets, homes, budget, seeded(1));
+  assert.deepEqual(first.wanderers, ['cat']);
+  const next = afterRound(pets, first);
+  assert.equal(next[0].roundsAway, 2);
+  const second = runRound(grid, next, homes, budget, seeded(2));
+  assert.deepEqual(second.wanderers, []);
+  assert.equal(second.destinations.get('cat'), 0);
 });
 
-test('a round stopped partway starts each pet from its square at that tick', function () {
-  const plan: Plan = new Map([
-    ['a', [{ col: 0, row: 0 }, { col: 1, row: 0 }, { col: 2, row: 0 }]],
-    ['b', [{ col: 5, row: 5 }]],
-  ]);
-  const pets: RoundPet[] = [
-    { id: 'a', ownSlot: 0, slot: 1, roundsAway: 1 },
-    { id: 'b', ownSlot: 1, slot: 1, roundsAway: 0 },
-    { id: 'c', ownSlot: 2, slot: 2, roundsAway: 0 },
+test('for a pet that reached a home, afterRound gives exactly what Mo\'s advancePets gives', function () {
+  const grid = buildGrid(100, 100, []);
+  const homes: HomeSpot[] = [
+    { slot: 0, cell: { col: 0, row: 0 } }, { slot: 1, cell: { col: 4, row: 0 } }, { slot: 2, cell: { col: 2, row: 4 } },
   ];
-  assert.deepEqual(petsAtTick(pets, plan, 1)[0].at, { col: 1, row: 0 });
-  assert.deepEqual(petsAtTick(pets, plan, 0)[0].at, { col: 0, row: 0 });
-  assert.deepEqual(petsAtTick(pets, plan, 99)[0].at, { col: 2, row: 0 }, 'after the route ends, its last square');
-  assert.deepEqual(petsAtTick(pets, plan, -3)[0].at, { col: 0, row: 0 });
-  assert.deepEqual(petsAtTick(pets, plan, 1)[1].at, { col: 5, row: 5 });
-  assert.equal(petsAtTick(pets, plan, 1)[2].at, undefined, 'no route, no change');
-  assert.equal(pets[0].at, undefined, 'the list passed in is not changed');
+  const pets: RoundPet[] = [
+    { id: 'cat', ownSlot: 0, slot: 0, roundsAway: 0, at: { col: 2, row: 3 } },
+    { id: 'dog', ownSlot: 1, slot: 1, roundsAway: 3 },
+  ];
+  const result = runRound(grid, pets, homes, budget, seeded(1));
+  assert.deepEqual(result.wanderers, []);
+  assert.deepEqual(afterRound(pets, result), advancePets(pets, result.destinations));
+  assert.equal(afterRound(pets, result)[0].at, undefined, 'it is at its new home, so no `at`');
+});
+
+test('with only two homes, a pet keeps walking between them and never wanders two rounds in a row', function () {
+  const grid = buildGrid(400, 200, []);
+  const homes: HomeSpot[] = [{ slot: 0, cell: { col: 2, row: 5 } }, { slot: 1, cell: { col: 17, row: 5 } }];
+  let pets: RoundPet[] = [{ id: 'cat', ownSlot: 0, slot: 0, roundsAway: 0 }];
+  const rng = seeded(4);
+  let lastWandered = false;
+  let walks = 0;
+  for (let round = 0; round < 12; round++) {
+    const result = runRound(grid, pets, homes, { maxNodes: 2000, maxTick: 200 }, rng);
+    assert.equal(result.ok, true);
+    const wandered = result.wanderers.length > 0;
+    assert.ok(!(wandered && lastWandered), 'wandered twice in a row at round ' + round);
+    if (!wandered) walks++;
+    lastWandered = wandered;
+    pets = afterRound(pets, result);
+  }
+  assert.ok(walks >= 6, 'only ' + walks + ' walks in 12 rounds');
+});
+
+test('a round stopped partway: a pet that hadn\'t finished keeps its choices, one that had moves on', function () {
+  const plan: Plan = new Map([
+    ['walker', [{ col: 0, row: 0 }, { col: 1, row: 0 }, { col: 2, row: 0 }, { col: 3, row: 0 }]],
+    ['done', [{ col: 5, row: 5 }, { col: 5, row: 4 }]],
+  ]);
+  const before: RoundPet[] = [
+    { id: 'walker', ownSlot: 0, slot: 0, roundsAway: 0 },
+    { id: 'done', ownSlot: 1, slot: 1, roundsAway: 0 },
+    { id: 'idle', ownSlot: 2, slot: 2, roundsAway: 0 },
+  ];
+  const after: RoundPet[] = [
+    { id: 'walker', ownSlot: 0, slot: 1, roundsAway: 1 },
+    { id: 'done', ownSlot: 1, slot: 2, roundsAway: 1 },
+    { id: 'idle', ownSlot: 2, slot: 2, roundsAway: 0 },
+  ];
+  const stopped = stopPartway(before, after, plan, 1);
+  assert.deepEqual(stopped[0], { id: 'walker', ownSlot: 0, slot: 0, roundsAway: 0, at: { col: 1, row: 0 } });
+  assert.deepEqual(stopped[1], { id: 'done', ownSlot: 1, slot: 2, roundsAway: 1, at: { col: 5, row: 4 } });
+  assert.deepEqual(stopped[2], { id: 'idle', ownSlot: 2, slot: 2, roundsAway: 0 }, 'no route, no change');
+  assert.deepEqual(stopPartway(before, after, plan, 99)[0].at, { col: 3, row: 0 }, 'stopped after the end: its last square');
+  assert.equal(stopPartway(before, after, plan, 99)[0].slot, 1, 'and it finished, so it is at its new home');
+  assert.deepEqual(stopPartway(before, after, plan, -3)[0].at, { col: 0, row: 0 });
+  assert.equal(before[0].at, undefined, 'the lists passed in are not changed');
+  assert.equal(after[0].at, undefined);
+});
+
+test('with only two homes, a box that stops a walk partway does not leave the pet wandering', function () {
+  const grid = buildGrid(400, 200, []);
+  const homes: HomeSpot[] = [{ slot: 0, cell: { col: 2, row: 5 } }, { slot: 1, cell: { col: 17, row: 5 } }];
+  const pets: RoundPet[] = [{ id: 'cat', ownSlot: 0, slot: 0, roundsAway: 0 }];
+  const first = runRound(grid, pets, homes, budget, seeded(1));
+  assert.equal(first.destinations.get('cat'), 1);
+  const after = afterRound(pets, first);
+  // A box appears below the path a few ticks in. The round is planned again from there.
+  const stopped = stopPartway(pets, after, first.plan!, 4);
+  const boxed = buildGrid(400, 200, [{ x: 100, y: 140, w: 60, h: 40 }]);
+  const second = runRound(boxed, stopped, homes, budget, seeded(2));
+  assert.deepEqual(second.wanderers, []);
+  assert.equal(second.destinations.get('cat'), 1, 'it carries on to the home it was heading for');
+  assert.deepEqual(second.plan!.get('cat')![0], first.plan!.get('cat')![4]);
 });
 
 // Many rounds in a row, with a new box dropped on the screen before each one, sometimes right
@@ -257,9 +318,8 @@ test('over many rounds with boxes appearing, pets never jump, never stand in a b
     }
     // Stop the round partway now and then, as a box change does.
     const stopAt = round % 4 === 1 ? Math.floor(result.endTick / 2) : result.endTick;
-    pets = stopAt === result.endTick
-      ? advancePets(pets, result.destinations, plan)
-      : petsAtTick(advancePets(pets, result.destinations, plan), plan, stopAt);
+    const finished = afterRound(pets, result);
+    pets = stopAt === result.endTick ? finished : stopPartway(pets, finished, plan, stopAt);
     where = new Map(pets.map(function (pet) {
       const route = plan.get(pet.id)!;
       return [pet.id, route[Math.min(stopAt, route.length - 1)]];

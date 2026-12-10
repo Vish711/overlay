@@ -11,8 +11,11 @@ import { stepPets } from '../../shared/movement.js';
 import { cellAtTick, pixelFor, tickAt } from '../../shared/round.js';
 import type { Round } from '../../shared/round.js';
 import { HOME_SLOTS, homeSpotFor, toFractions } from '../../shared/home-spots.js';
-import { centerInBox, rectHitsBox } from '../../shared/obstacles.js';
-import { jumpsTooFar, poofDone, poofHolds, poofPetAlpha, poofPuffs, poofSpot, poofTarget, startPoof } from '../../shared/poof.js';
+import { awayFromBoxes, boxesHit, centerInBox, rectHitsBox } from '../../shared/obstacles.js';
+import {
+  awayHeading, jumpsTooFar, poofDone, poofHolds, poofPetAlpha, poofPuffs, poofSpot, poofTarget, startPoof,
+  BUMP_SPREAD, POOF_RELEASE_MS
+} from '../../shared/poof.js';
 import type { Poof } from '../../shared/poof.js';
 import type { SavedHome } from '../../shared/home-spots.js';
 import { applyMessage, createSession, SPEECH_MS, TALK_MS } from '../../shared/session.js';
@@ -627,11 +630,28 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       return;
     }
     beginPoof(pet, to, now);
+    // Land facing away from the box, still wandering, so it walks off rather than into it.
+    const away = awayHeading(pet.x, pet.y, to.x, to.y);
+    pet.heading = away;
+    pet.wanderTarget = away;
+    pet.state = 'wander';
+    pet.stateUntil = now + POOF_RELEASE_MS + 1500;
     if (pet.homeX != null && pet.homeY != null && centerInBox(pet.homeX, pet.homeY, pet.width, pet.height, obstacles)) {
       pet.homeX = to.x;
       pet.homeY = to.y;
       if (opts.onHome) opts.onHome(Object.assign({}, pet, { x: to.x, y: to.y }));
     }
+  }
+
+  // A wandering pet bumped into a box at `tried` and was stepped back. Point it away from the
+  // box it hit, give or take a little so pets don't all bounce the same way.
+  function turnAwayFromBox(pet: Pet, tried: Spot): void {
+    const hit = boxesHit(tried.x, tried.y, pet.width, pet.height, obstacles);
+    const away = awayFromBoxes(pet.x + pet.width / 2, pet.y + pet.height / 2, hit);
+    if (away === null) return;
+    const heading = away + (Math.random() - 0.5) * BUMP_SPREAD;
+    pet.heading = heading;
+    pet.wanderTarget = heading;
   }
 
   // Draws the poof clouds for one pet: soft round puffs with a thin warm edge.
@@ -813,6 +833,7 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     // A pet that already started inside a box is allowed to move out.
     for (let i = 0; i < wanderers.length; i++) {
       const pet = wanderers[i];
+      const tried = { x: pet.x, y: pet.y };
       const wasInside = rectHitsBox(before[i].x, before[i].y, pet.width, pet.height, obstacles);
       if (!wasInside && rectHitsBox(pet.x, pet.y, pet.width, pet.height, obstacles)) {
         pet.x = before[i].x;
@@ -820,6 +841,8 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
         pet.vx = 0;
         pet.vy = 0;
       }
+      // The step was undone: turn the pet away from the box, or it keeps walking into it.
+      if (pet.x !== tried.x || pet.y !== tried.y) turnAwayFromBox(pet, tried);
       // A box drawn (or moved) on top of a pet: poof it out. Wait until the person lets go
       // of a box they are moving, so a box dragged across the screen doesn't scatter pets.
       if (!boxDrag) poofIfInBox(pet, nowWall);

@@ -1,8 +1,6 @@
 // Rounds: every pet picks one home to visit, then the planner routes all pets together.
 //
 // One round:
-//   0. Each pet starts where it is. A pet on a square a box now covers starts on the closest
-//      free square instead (startCells), and the browser poofs it there.
 //   1. Each pet picks a destination home, using the rules below.
 //   2. A pet with no home it can reach wanders free squares until the round ends.
 //   3. planAll routes the pets that have a destination, from where they are to their homes.
@@ -14,8 +12,9 @@
 //   - A pet can pick its own home only after it has been away for OWN_HOME_WAIT rounds.
 //   - A pet can only pick a home it can walk to through free squares (boxes may wall it off).
 
-import { cellKey, inBounds, isBlocked, neighbors, type Grid } from './grid.js';
+import { cellKey, isBlocked, neighbors, type Grid } from './grid.js';
 import { planAll, type PlanBudget } from './cbs.js';
+import { startCells } from './starts.js';
 import { wanderRoute } from './wander.js';
 import type { Cell, Pet, Plan } from './types.js';
 
@@ -37,8 +36,8 @@ export interface RoundPet {
   ownSlot: number;     // the slot of this pet's own home
   slot: number;        // the slot of the home it is at now
   roundsAway: number;  // rounds since it was last at its own home
-  // The square the pet is on, when that is not its home's square: it wandered last round,
-  // or the round was stopped partway (a box changed). Without it, the pet is at its home.
+  // The square the pet is on when that isn't its home's square (see starts.ts). Without it,
+  // the pet is at its home.
   at?: Cell;
 }
 
@@ -68,49 +67,6 @@ function shuffled<T>(items: T[], rng: () => number): T[] {
     copy[j] = held;
   }
   return copy;
-}
-
-// The closest square to `from` that no box covers and that is not in `taken`, counting
-// squares in steps up, down, left, and right. Null if there is none.
-export function nearestOpenCell(grid: Grid, from: Cell, taken: Set<string>): Cell | null {
-  const seen = new Set<string>([cellKey(from)]);
-  const queue: Cell[] = [from];
-  const steps = [{ col: 1, row: 0 }, { col: -1, row: 0 }, { col: 0, row: 1 }, { col: 0, row: -1 }];
-  for (let i = 0; i < queue.length; i++) {
-    const cell = queue[i];
-    if (!isBlocked(grid, cell) && !taken.has(cellKey(cell))) return cell;
-    for (const step of steps) {
-      const next = { col: cell.col + step.col, row: cell.row + step.row };
-      // Walk through boxes too: the point is to find the way out of one.
-      if (!inBounds(grid, next) || seen.has(cellKey(next))) continue;
-      seen.add(cellKey(next));
-      queue.push(next);
-    }
-  }
-  return null;
-}
-
-// The square each pet starts the round on. That is where it is now, unless a box covers that
-// square: then it is the closest free square that no other pet starts on. The browser shows
-// that move as a poof. If the boxes leave no free square, the pet stays where it is.
-export function startCells(grid: Grid, pets: RoundPet[], cellOf: Map<number, Cell>): Map<string, Cell> {
-  const starts = new Map<string, Cell>();
-  const taken = new Set<string>();
-  const covered: RoundPet[] = [];
-  for (const pet of pets) {
-    const here = pet.at || cellOf.get(pet.slot);
-    if (!here) continue;
-    starts.set(pet.id, here);
-    if (isBlocked(grid, here)) covered.push(pet);
-    else taken.add(cellKey(here));
-  }
-  for (const pet of covered) {
-    const out = nearestOpenCell(grid, starts.get(pet.id)!, taken);
-    if (!out) continue;
-    starts.set(pet.id, out);
-    taken.add(cellKey(out));
-  }
-  return starts;
 }
 
 // Every free square a pet can walk to from this square.
@@ -205,7 +161,7 @@ export function runRound(
     cellOf.set(home.slot, home.cell);
   }
 
-  // Where each pet starts. A pet a box now covers steps out to the closest free square first.
+  // Where each pet starts: its home, or the square it is on (starts.ts).
   const starts = startCells(grid, pets, cellOf);
   const picks = pickDestinations(grid, pets, homes, starts, rng);
 
@@ -248,17 +204,12 @@ export function runRound(
 }
 
 // Moves each pet to the home it went to, and updates how long it has been away.
-// A pet that wandered has no destination. It keeps its home slot, and starts the next round
-// on the square its walk ended on (from the plan), so it doesn't jump back to its home.
+// A pet that wandered has no destination, so it stays where it is.
 // Call this after a round that ran, to get the pets for the next round.
-export function advancePets(pets: RoundPet[], destinations: Map<string, number>, plan?: Plan | null): RoundPet[] {
+export function advancePets(pets: RoundPet[], destinations: Map<string, number>): RoundPet[] {
   return pets.map(function (pet) {
     const slot = destinations.get(pet.id);
-    if (slot === undefined) {
-      const walk = plan ? plan.get(pet.id) : undefined;
-      if (walk && walk.length > 0) return { ...pet, at: walk[walk.length - 1] };
-      return { ...pet };
-    }
+    if (slot === undefined) return { ...pet };
     const atOwnHome = slot === pet.ownSlot;
     return {
       id: pet.id,
@@ -266,16 +217,5 @@ export function advancePets(pets: RoundPet[], destinations: Map<string, number>,
       slot: slot,
       roundsAway: atOwnHome ? 0 : pet.roundsAway + 1,
     };
-  });
-}
-
-// The pets as they are partway through a round, at this tick: each pet that has a route is
-// on that route's square for the tick. Used when a round is stopped early (a box changed), so
-// the next round starts every pet from where it really is.
-export function petsAtTick(pets: RoundPet[], plan: Plan, tick: number): RoundPet[] {
-  return pets.map(function (pet) {
-    const route = plan.get(pet.id);
-    if (!route || route.length === 0) return { ...pet };
-    return { ...pet, at: route[Math.min(Math.max(0, tick), route.length - 1)] };
   });
 }

@@ -101,11 +101,12 @@ The planner runs up to 20 tries. Each try shuffles the pets, and each pet picks 
 
 ## Step 6: The round (`rounds.ts`, `runRound`)
 
-0. **Start squares** (`startCells`): each pet starts where it is: its home, or the square in `at` if it wandered or the last round was stopped partway. If a box covers that square, the pet starts on the closest free square that no other pet starts on (`nearestOpenCell`). The browser shows that move as a poof (Step 9). If boxes cover every square, the pet stays put.
+0. **Start squares** (`starts.ts`, `startCells`): each pet starts where it is: its home, or the square in `at` if it wandered or the last round was stopped partway. If a box covers that square, the pet starts on the closest free square that no other pet starts on (`nearestOpenCell`). The browser shows that move as a poof (Step 9). If boxes cover every square, the pet stays put.
 1. Pets with a home go to `planAll` (Step 4). If it returns null, the round fails. Nobody moves, and the server tries again later.
 2. Each pet without a home gets a wander route (Step 7). Pets are handled in order, so a later wanderer avoids the routes of earlier ones.
 3. The round's length is the longest route minus one tick. A wander route always runs the full 200 ticks, so a round with a wanderer lasts about 50 seconds.
-4. If the round succeeds, `advancePets` moves each homed pet to its destination. A pet at its own home resets `roundsAway` to 0. A pet elsewhere adds 1. Wanderers keep their home and their count, and their `at` is set to where their walk ended, so the next round starts them there instead of jumping back home.
+4. If the round succeeds, `advancePets` moves each homed pet to its destination. A pet at its own home resets `roundsAway` to 0. A pet elsewhere adds 1. Wanderers keep their home and their count.
+5. **After the round** (`round-state.ts`, `afterRound`): `advancePets` runs first, unchanged. Then each wanderer's `at` is set to where its walk ended, so the next round starts it there instead of jumping back home, and the wander counts as a round away (`roundsAway` + 1). Without that, a pet with only two homes could never go anywhere again after its first trip: it may not stay at the home it's at, and its own home never opened up, so it wandered for good.
 
 ## Step 7: Wandering (`wander.ts`)
 
@@ -122,17 +123,20 @@ Each signed-in window in a room runs its own loop. Overlay windows are not pets.
 1. **Members:** the window's own pet comes first, then every other client in the room.
 2. **Homes:** the account's saved homes. If the room has more members than homes, this window gets one warning message. It is sent again only when the count changes.
 3. **Pets:** `syncPets` keeps each pet that is still in the room, with its home. A new member takes the first home nobody is using. A member beyond the number of homes gets no pet at all in this window's round.
-4. **Plan:** `planRound` builds a fresh grid from the account's boxes and homes, then calls `runRound`. Home changes apply on the next round. A box change stops the round at once for every window of that account (`replanNow`): each pet's `at` is set to its route's square for the current tick (`petsAtTick`), and a new round is planned from there.
+4. **Plan:** `planRound` builds a fresh grid from the account's boxes and homes, then calls `runRound`. Box and home changes apply on the next round.
 5. **Failure:** if no plan was made, the pets stay where they are, and the loop tries again after 1 second.
 6. **Success:** `advancePets` updates the pets, and the server sends the routes to this window only. It sets a timer for `endTick × 250 ms`. When the timer fires, the next round is planned from where the pets now are.
+7. **A box changes:** the round stops at once for every window of that account (`replanNow`), and the next one is planned straight away. Each pet starts from its route's square at that moment (`round-state.ts`, `stopPartway`). A pet that hadn't finished its route keeps the choices it had when the round started, so it can still head for a home instead of wandering.
 
 ## Step 9: The browser (`stage.ts`)
 
 When a `round` message arrives, the browser stores the routes and starts its clock. Every frame:
 
-- A pet with a route, that isn't being dragged or held, goes to the square its route has for the current tick (`tickAt`, `cellAtTick`, `pixelFor`). The first time a pet gets a route on this screen, it snaps to its first square. After that, a pet whose new round starts more than 48 px away (the server moved it out of a box) poofs there (`shared/poof.ts`). Otherwise pets ease toward their target, so they walk instead of jumping.
+- A pet with a route, that isn't being dragged or held, goes to the square its route has for the current tick (`tickAt`, `cellAtTick`, `pixelFor`). The first time a pet gets a route on this screen, it snaps to its first square. After that, a pet whose new round starts more than 48 px away (the server moved it out of a box) poofs there (`shared/poof.ts`). Other pets ease toward their target, so they walk instead of jumping.
 - Wanderers have routes too, so they follow them the same way.
-- A pet being dragged, or held by the page, has no route in use. It moves with the old free wander. A wandering pet that steps into a box is moved back. A wandering pet whose middle is inside a box (a box was drawn on it, or it was dropped in one) poofs to the closest spot where its whole picture is clear of boxes (`nearestClearSpot`). If its home spot is in the box too, its home moves to where it lands.
+- A pet being dragged, or held by the page, has no route in use. It moves with the old free wander. A wandering pet that steps into a box is moved back.
+- After being moved back, the pet turns to face away from the box it hit, give or take about 34°, so it doesn't keep walking into it (`awayFromBoxes` in `shared/obstacles.ts`).
+- A wandering pet whose middle is inside a box (a box was drawn on it, or it was dropped in one) poofs to the closest spot at least 6 px clear of every box (`nearestClearSpot`), facing away from the box. If its home spot is in the box too, its home moves to where it lands.
 - **The poof:** the pet stops and a cloud puffs up. After 320 ms, hidden by the cloud, it moves, and a smaller cloud puffs where it lands. It can walk again after 520 ms, and the clouds are gone after 820 ms. With reduced motion turned on, the pet only fades out and back in.
 - After a route ends, the pet stays on its last square until the next round.
 
@@ -183,6 +187,7 @@ These are operation counts. Nothing has been timed yet. Each window plans its ow
 - **Pets beyond the number of homes are not planned in that window.** They still show up, but they move with the old free wander.
 - **The browser starts its clock when the message arrives.** Network delay makes pets lag the server by that much.
 - **When a pet leaves a room, other windows keep showing it wandering.** No remove message is sent yet.
+- **With only two homes, about a third of rounds are wander rounds.** A pet that has just left its own home has only that home to go back to, and must be away one more round first. A wander round runs the full 200 ticks (about 50 seconds), so the pet spends most of its time wandering. Three or more homes avoid this.
 - **One window per account per room.** The server refuses a second window of the same account.
 
 ## Where the code is
@@ -194,12 +199,14 @@ These are operation counts. Nothing has been timed yet. Each window plans its ow
 | `backend/src/backend/planner/conflicts.ts` | Finds the first vertex or swap collision |
 | `backend/src/backend/planner/cbs.ts` | CBS: resolves collisions across pets |
 | `backend/src/backend/planner/rounds.ts` | Reachability, choosing homes, the round, advancing pets |
+| `backend/src/backend/planner/starts.ts` | Where each pet starts a round, and the way out of a box |
+| `backend/src/backend/round-state.ts` | The pets after a round, and after a round stopped partway |
 | `backend/src/backend/planner/wander.ts` | Random walks for pets with no reachable home |
 | `backend/src/backend/world.ts` | Syncs pets, builds one window's round from the account's boxes and homes |
 | `backend/src/main/server.ts` | Runs the round loop for each window |
 | `shared/round.ts` | Tick and square math shared by server and browser |
 | `shared/home-spots.ts` | Home positions as fractions of the screen |
-| `shared/obstacles.ts` | Boxes, and the closest clear spot for a pet in one |
+| `shared/obstacles.ts` | Boxes, the closest clear spot for a pet in one, and the way away from one |
 | `shared/poof.ts` | The poof's timing and clouds |
 | `frontend/src/stage.ts` | Draws pets, walks routes, handles boxes and homes |
 
@@ -211,4 +218,4 @@ Storage is in `backend/src/backend/store.ts`, `firestore-store.ts`, `accounts.ts
 make test-backend
 ```
 
-The suite covers A*, conflicts, CBS, rounds, wandering, home spots, the world's round, the server's round loop, pets that a box lands on (`boxed-pets.test.ts`), and boxes and homes saved per account. The last run passed 99 tests. The poof's timing and the closest-clear-spot search are tested in `shared/tests/poof.test.ts` (`make test-shared` or `npm --prefix shared test`).
+The suite covers A*, conflicts, CBS, rounds, wandering, home spots, the world's round, the server's round loop, and boxes and homes saved per account. Pets that a box lands on, and the state between rounds, are in `boxed-pets.test.ts`. The last run passed 102 tests. The poof, the clear-spot search, and turning away from a box are tested in `shared/tests/poof.test.ts` (`make test-shared`).

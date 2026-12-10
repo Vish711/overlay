@@ -168,12 +168,22 @@ function nearestWhere(
 }
 
 // Where to put a pet that is in a box: the closest spot on the stage where no part of the
-// picture touches a box. If the boxes leave no room for the whole picture, the closest spot
-// where at least its middle is clear. Returns null if even that is impossible (boxes cover
-// the whole stage).
+// picture is within `gap` pixels of a box. Failing that, the closest spot where the picture
+// at least doesn't touch a box, and failing that, where its middle is clear. Returns null if
+// even that is impossible (boxes cover the whole stage).
 export function nearestClearSpot(
-  x: number, y: number, w: number, h: number, boxes: Box[], stageW: number, stageH: number
+  x: number, y: number, w: number, h: number, boxes: Box[], stageW: number, stageH: number, gap?: number
 ): { x: number; y: number } | null {
+  const room = gap && gap > 0 ? gap : 0;
+  if (room > 0) {
+    const padded = boxes.map(function (box) {
+      return { x: box.x - room, y: box.y - room, w: box.w + room * 2, h: box.h + room * 2 };
+    });
+    const spaced = nearestWhere(x, y, w, h, padded, stageW, stageH, function (px, py) {
+      return !rectHitsBox(px, py, w, h, padded);
+    });
+    if (spaced) return spaced;
+  }
   const whole = nearestWhere(x, y, w, h, boxes, stageW, stageH, function (px, py) {
     return !rectHitsBox(px, py, w, h, boxes);
   });
@@ -181,4 +191,30 @@ export function nearestClearSpot(
   return nearestWhere(x, y, w, h, boxes, stageW, stageH, function (px, py) {
     return !centerInBox(px, py, w, h, boxes);
   });
+}
+
+// The boxes a w by h rectangle at (x, y) overlaps.
+export function boxesHit(x: number, y: number, w: number, h: number, boxes: Box[]): Box[] {
+  return boxes.filter(function (box) { return rectHitsBox(x, y, w, h, [box]); });
+}
+
+// The direction (an angle in radians, 0 is right, down is positive) pointing straight away
+// from these boxes, seen from the point (cx, cy) outside them: from the closest point of each
+// box toward (cx, cy), added together. Null if the point is on or inside a box, or if the
+// directions cancel out.
+export function awayFromBoxes(cx: number, cy: number, boxes: Box[]): number | null {
+  let ax = 0;
+  let ay = 0;
+  for (const box of boxes) {
+    const nx = Math.min(Math.max(cx, box.x), box.x + box.w);
+    const ny = Math.min(Math.max(cy, box.y), box.y + box.h);
+    const dx = cx - nx;
+    const dy = cy - ny;
+    const d = Math.hypot(dx, dy);
+    if (d === 0) return null;
+    ax += dx / d;
+    ay += dy / d;
+  }
+  if (Math.abs(ax) < 1e-9 && Math.abs(ay) < 1e-9) return null;
+  return Math.atan2(ay, ax);
 }

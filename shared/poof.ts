@@ -22,6 +22,14 @@ const FADE_IN_MS = 160;
 // How long the first cloud takes to fade after the swap.
 const FIRST_CLOUD_FADE_MS = 320;
 
+// A poofed pet lands at least this many pixels from every box when there is room, so it
+// isn't touching the box it just left.
+export const POOF_GAP = 6;
+
+// A wandering pet that bumps into a box turns to face away from it, give or take up to half
+// of this many radians either way (about 34 degrees), so it doesn't keep pushing into the box.
+export const BUMP_SPREAD = 1.2;
+
 // A pet on a route that would have to jump farther than this, in pixels, to reach the first
 // square of a new round poofs there instead of sliding across. A shorter gap is walked.
 export const POOF_JUMP = 48;
@@ -125,7 +133,14 @@ export function poofTarget(
   x: number, y: number, w: number, h: number, boxes: Box[], stageW: number, stageH: number
 ): { x: number; y: number } | null {
   if (!centerInBox(x, y, w, h, boxes)) return null;
-  return nearestClearSpot(x, y, w, h, boxes, stageW, stageH);
+  return nearestClearSpot(x, y, w, h, boxes, stageW, stageH, POOF_GAP);
+}
+
+// The way a pet faces after a poof: straight on from where it was to where it landed, which
+// is away from the box. A pet that lands facing the box would walk right back into it.
+export function awayHeading(fromX: number, fromY: number, toX: number, toY: number): number {
+  if (fromX === toX && fromY === toY) return 0;
+  return Math.atan2(toY - fromY, toX - fromX);
 }
 
 // True if a pet on a route is too far from the first square of a new round to walk there.

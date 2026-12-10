@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { centerInBox, nearestClearSpot, rectHitsBox } from '../obstacles.js';
+import { awayFromBoxes, boxesHit, centerInBox, nearestClearSpot, rectHitsBox } from '../obstacles.js';
 import type { Box } from '../obstacles.js';
 import {
-  jumpsTooFar, poofDone, poofHolds, poofPetAlpha, poofPuffs, poofSpot, poofTarget, startPoof,
-  POOF_JUMP, POOF_MS, POOF_RELEASE_MS, POOF_SWAP_MS
+  awayHeading, jumpsTooFar, poofDone, poofHolds, poofPetAlpha, poofPuffs, poofSpot, poofTarget, startPoof,
+  BUMP_SPREAD, POOF_GAP, POOF_JUMP, POOF_MS, POOF_RELEASE_MS, POOF_SWAP_MS
 } from '../poof.js';
+import { blankPet, stepPets } from '../movement.js';
 
 // The pet picture is 64 by 64, on an 800 by 600 stage.
 const PET = 64;
@@ -220,4 +221,112 @@ test('a routed pet walks a short gap to its new start and poofs across a long on
   assert.equal(jumpsTooFar(100, 100, 100 + POOF_JUMP, 100), false, 'right at the limit');
   assert.equal(jumpsTooFar(100, 100, 100 + POOF_JUMP + 1, 100), true);
   assert.equal(jumpsTooFar(0, 0, 200, 200), true);
+});
+
+// ---- Landing clear of the box, and walking away from it ----
+
+// The gap between a w by h picture at (x, y) and a box. 0 or less means touching or overlapping.
+function gapTo(x: number, y: number, w: number, h: number, box: Box): number {
+  const dx = Math.max(box.x - (x + w), x - (box.x + box.w), 0);
+  const dy = Math.max(box.y - (y + h), y - (box.y + box.h), 0);
+  if (dx === 0 && dy === 0) return rectHitsBox(x, y, w, h, [box]) ? -1 : 0;
+  return Math.hypot(dx, dy);
+}
+
+test('a poofed pet lands a few pixels clear of the box, not touching it', function () {
+  const box: Box = { x: 300, y: 200, w: 300, h: 200 };
+  for (const start of [{ x: 310, y: 250 }, { x: 450, y: 210 }, { x: 520, y: 330 }, { x: 400, y: 300 }]) {
+    const to = poofTarget(start.x, start.y, PET, PET, [box], W, H)!;
+    assert.ok(to);
+    const gap = gapTo(to.x, to.y, PET, PET, box);
+    assert.ok(gap >= POOF_GAP - 0.1, 'gap ' + gap.toFixed(2) + ' from ' + JSON.stringify(start));
+  }
+});
+
+test('when there is no room for the gap, the pet still gets out, just closer to the box', function () {
+  // A 66 px strip between two boxes: room for the 64 px pet, but not for a 6 px gap on both sides.
+  const boxes: Box[] = [{ x: 0, y: 0, w: 367, h: H }, { x: 433, y: 0, w: 367, h: H }];
+  const to = poofTarget(300, 200, PET, PET, boxes, W, H)!;
+  assert.ok(to);
+  assert.equal(rectHitsBox(to.x, to.y, PET, PET, boxes), false);
+});
+
+test('a poofed pet faces the way it moved, which is away from the box', function () {
+  assert.equal(awayHeading(0, 0, 10, 0), 0, 'moved right, faces right');
+  assert.ok(Math.abs(awayHeading(0, 0, 0, 10) - Math.PI / 2) < 1e-9, 'moved down, faces down');
+  assert.ok(Math.abs(Math.abs(awayHeading(10, 0, 0, 0)) - Math.PI) < 1e-9, 'moved left, faces left');
+  assert.equal(awayHeading(5, 5, 5, 5), 0, 'no move gives a plain number');
+});
+
+test('the way out of a bump points straight away from the box that was hit', function () {
+  const box: Box = { x: 100, y: 100, w: 100, h: 100 };
+  const close = function (a: number | null, b: number): boolean { return a !== null && Math.abs(a - b) < 1e-9; };
+  assert.ok(close(awayFromBoxes(80, 150, [box]), Math.PI), 'left of the box: go left');
+  assert.ok(close(awayFromBoxes(230, 150, [box]), 0), 'right of the box: go right');
+  assert.ok(close(awayFromBoxes(150, 60, [box]), -Math.PI / 2), 'above the box: go up');
+  assert.ok(close(awayFromBoxes(250, 250, [box]), Math.PI / 4), 'off the bottom-right corner: go down and right');
+  assert.equal(awayFromBoxes(150, 150, [box]), null, 'inside the box: no answer');
+  assert.equal(awayFromBoxes(150, 150, []), null, 'no boxes: no answer');
+  // Squeezed between two boxes, left and right: the pushes cancel out.
+  assert.equal(awayFromBoxes(150, 150, [{ x: 0, y: 0, w: 100, h: 300 }, { x: 200, y: 0, w: 100, h: 300 }]), null);
+});
+
+test('only the boxes a step runs into count', function () {
+  const a: Box = { x: 100, y: 100, w: 50, h: 50 };
+  const b: Box = { x: 500, y: 500, w: 50, h: 50 };
+  assert.deepEqual(boxesHit(90, 90, PET, PET, [a, b]), [a]);
+  assert.deepEqual(boxesHit(300, 300, PET, PET, [a, b]), []);
+});
+
+// One wandering pet, stepped the way stage.ts steps it: Mo's stepPets, then Mo's rule that a
+// step into a box is undone, then (when `fix` is on) the turn away from the box. Returns the
+// longest run of frames in a row where it kept walking into the box and being stepped back.
+function longestPush(shape: string, box: Box, start: { x: number; y: number }, fix: boolean, rng: () => number): number {
+  const to = fix ? poofTarget(start.x, start.y, PET, PET, [box], W, H)! : nearestClearSpot(start.x, start.y, PET, PET, [box], W, H)!;
+  const pet = blankPet({ shape: shape, x: to.x, y: to.y, homeX: to.x, homeY: to.y, state: 'wander', stateUntil: 0 });
+  // Without the fix it keeps whatever way it was facing. With it, it faces away from the box.
+  pet.heading = fix ? awayHeading(start.x, start.y, to.x, to.y) : Math.atan2(150 + box.y - to.y, 150 + box.x - to.x);
+  pet.wanderTarget = pet.heading;
+  let now = 1000;
+  let run = 0;
+  let longest = 0;
+  for (let frame = 0; frame < 60 * 15; frame++) {
+    const before = { x: pet.x, y: pet.y };
+    stepPets([pet], { width: W, height: H }, 1 / 60, now, rng);
+    const tried = { x: pet.x, y: pet.y };
+    // Mo's step-back, as in stage.ts.
+    if (!rectHitsBox(before.x, before.y, PET, PET, [box]) && rectHitsBox(pet.x, pet.y, PET, PET, [box])) {
+      pet.x = before.x; pet.y = before.y; pet.vx = 0; pet.vy = 0;
+    }
+    if (pet.x !== tried.x || pet.y !== tried.y) {
+      run++;
+      longest = Math.max(longest, run);
+      if (fix) {
+        const away = awayFromBoxes(pet.x + PET / 2, pet.y + PET / 2, boxesHit(tried.x, tried.y, PET, PET, [box]));
+        if (away !== null) { pet.heading = away + (rng() - 0.5) * BUMP_SPREAD; pet.wanderTarget = pet.heading; }
+      }
+    } else {
+      run = 0;
+    }
+    now += 1000 / 60;
+  }
+  return longest;
+}
+
+test('after a poof or a bump, a wandering pet walks away instead of pushing into the box', function () {
+  const rng = seeded(11);
+  const box: Box = { x: 300, y: 200, w: 200, h: 200 };
+  let worstBefore = 0;
+  let worstAfter = 0;
+  for (const shape of ['cat', 'dog', 'ghost', 'fire', 'star', 'heart']) {
+    for (let trial = 0; trial < 15; trial++) {
+      const start = { x: 300 + rng() * 136, y: 200 + rng() * 136 };
+      worstBefore = Math.max(worstBefore, longestPush(shape, box, start, false, rng));
+      worstAfter = Math.max(worstAfter, longestPush(shape, box, start, true, rng));
+    }
+  }
+  // Without the fix, some pets push into the box for many frames in a row (half a second is 30).
+  assert.ok(worstBefore >= 30, 'the old way should show the problem, longest push ' + worstBefore);
+  // With it, a pet is stepped back at most a couple of frames in a row before it has turned.
+  assert.ok(worstAfter <= 3, 'longest push with the fix: ' + worstAfter + ' frames');
 });
