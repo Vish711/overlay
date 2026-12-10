@@ -47,6 +47,43 @@ export const PETS: Animal[] = [
   { name: 'Huggy', shape: 'heart', color: '#d4a59c' }
 ];
 
+// The hippo for a shape id. An unknown id is Snoozy, the first one,
+// so the circle still has a picture instead of going blank.
+export function hippoByShape(shape: string): Animal {
+  for (let i = 0; i < PETS.length; i++) {
+    if (PETS[i].shape === shape) return PETS[i];
+  }
+  return PETS[0];
+}
+
+// Enough of a server message to decide whose hippo the pink circle shows.
+export interface HippoNote {
+  type?: string;
+  userId?: string;
+  shape?: string;
+  text?: string;
+  pets?: Array<{ userId?: string; shape?: string }>;
+}
+
+// The hippo this account is using, from a pet line or the list sent on join.
+// Null means leave the circle alone: a friend's pet, or a message that is not a pet.
+export function myHippoShape(myId: string, msg: HippoNote): string | null {
+  if (!myId || !msg) return null;
+  if (msg.type === 'pet') {
+    if (msg.userId !== myId || !msg.shape) return null;
+    return hippoByShape(msg.shape).shape;
+  }
+  // Joining sends every pet at once. Take ours, and skip the others.
+  if (msg.type === 'snapshot') {
+    const pets = msg.pets || [];
+    for (let i = 0; i < pets.length; i++) {
+      const pet = pets[i];
+      if (pet.userId === myId && pet.shape) return hippoByShape(pet.shape).shape;
+    }
+  }
+  return null;
+}
+
 // The bottom 6 rows: all feet down, then each pair of legs lifted in turn.
 const STAND = [
     '....k####kkkkkkkk####kkdddk.....',

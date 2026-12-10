@@ -8,6 +8,7 @@
 import { attach, type BoxChange } from './stage.js';
 import { createChatPanel, type ChatPanel } from './chat-panel.js';
 import { extraKindFor } from '../../shared/reactions.js';
+import { myHippoShape } from '../../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import { socketUrl } from '../../shared/server-url.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
@@ -91,6 +92,10 @@ if (desktop) {
     onLayout: function () { if (chat) control.setChatArea(chat.area()); }
   });
   chat = panel;
+  // The room page saves which hippo they picked. Draw that one, including the one
+  // already saved from last time.
+  const savedHippo = loadState();
+  panel.setHippo(savedHippo && savedHippo.shape ? savedHippo.shape : 'cat');
   control.setChatArea(panel.area());
   control.onChatNote(function (text) { panel.showNote(text); });
 
@@ -133,9 +138,12 @@ function showChat(panel: ChatPanel, msg: RoomMessage): void {
     if (!msg.roomId) panel.setPeople([], myId);
   }
   if (msg.type === 'presence') panel.setPeople(msg.users || [], myId);
-  // Your line went out: Snoozy's z's or Huggy's hearts float up beside the chat box.
-  if (msg.type === 'pet' && msg.text && myId && msg.userId === myId) {
-    panel.celebrate(extraKindFor(msg.shape || ''));
+  // Their hippo, from a new pick or from the list sent when this window joins.
+  // A friend's pet does not change the circle. A line with words also floats the extra.
+  const mine = myHippoShape(myId, msg);
+  if (mine) {
+    panel.setHippo(mine);
+    if (msg.type === 'pet' && msg.text) panel.celebrate(extraKindFor(mine));
   }
 }
 
@@ -181,6 +189,12 @@ function moveSavedPet(userId: string, x: number, y: number): void {
 watchSave(function (state) {
   if (!state.home || !state.userId) return;
   moveSavedPet(state.userId, state.home.x, state.home.y);
+});
+
+// Picking a different hippo on the room page writes the save. This window hears it
+// and draws that hippo in the pink circle.
+watchSave(function (state) {
+  if (chat && state.shape) chat.setHippo(state.shape);
 });
 
 // Signing in or out on the room page changes the saved token. Join again with

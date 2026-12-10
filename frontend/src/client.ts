@@ -102,6 +102,8 @@ if (remembered && remembered.shape) {
     if (pets[i].shape === remembered.shape) chosen = pets[i];
   }
 }
+// The circle starts as the hippo they picked last time. Snoozy, if they never picked one.
+if (chat) chat.setHippo(chosen.shape);
 
 const stage = attach(stageCanvas, {
   note: mustEl('stage-note'),
@@ -439,6 +441,8 @@ function showPet(text: string, to?: string): boolean {
 
 function choosePet(pet: Animal): void {
   chosen = pet;
+  // This page's circle follows the pick. The desktop circle hears the save, below.
+  if (chat) chat.setHippo(pet.shape);
   if (petHidden) setPetHidden(false);
   markSelected();
   updateState({
