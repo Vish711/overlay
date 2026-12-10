@@ -110,12 +110,16 @@ const STYLE = `
   padding: 0;
   border: none;
   border-radius: 999px;
-  background: #f3dcd7;
+  background-color: #f3dcd7;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 32px 32px;
   cursor: grab;
   touch-action: none;
 }
 .mm-chat.dragging .mm-chat-grip { cursor: grabbing; }
-.mm-chat-grip canvas { width: 32px; height: 32px; display: block; image-rendering: pixelated; pointer-events: none; }
+/* The picture is painted onto the circle. The canvas is only where it is drawn. */
+.mm-chat-grip canvas { display: none; }
 .mm-chat-form select {
   flex: none;
   width: 92px;
@@ -260,6 +264,9 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
   // The pink circle shows the hippo this person is using.
   // Empty spots in the picture are not painted, so the old hippo is cleared first
   // or it would show through the new one. The same hippo is left as it is.
+  // The full-screen window is see-through, and a canvas on it does not show on
+  // this computer, so the circle would stay plain pink. The picture is painted
+  // onto the circle instead, which does show.
   let hippoShape = '';
   function setHippo(shape: string): void {
     const pet = hippoByShape(shape);
@@ -269,6 +276,7 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
     if (!iconCtx) return;
     iconCtx.clearRect(0, 0, icon.width, icon.height);
     drawPet(iconCtx, pet.shape, 0, pet.color, 0, 0, 1);
+    grip.style.backgroundImage = 'url("' + icon.toDataURL() + '")';
   }
   setHippo('cat');
 
