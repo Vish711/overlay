@@ -16,6 +16,7 @@ import type { SavedHome } from '../../shared/home-spots.js';
 import { applyMessage, createSession, SPEECH_MS, TALK_MS } from '../../shared/session.js';
 import type { ScreenEnv } from '../../shared/session.js';
 import { drawPet, frameCount } from '../../shared/sprites.js';
+import { reactionFor, type Extra } from '../../shared/reactions.js';
 import type { Pet, PetNote, RoomMessage, Spot } from '../../shared/types.js';
 import { boxFromCorners, findBoxAt, withoutBox, partAt, moveBox, resizeBox } from '../../shared/obstacles.js';
 import type { Box, Part } from '../../shared/obstacles.js';
@@ -79,6 +80,10 @@ interface Bounce {
   hop: number;
   wiggle: number;
   excited: boolean;
+  // Draw the hippo turned the other way this frame (Zoomy spinning round).
+  flip: boolean;
+  // A "z" or a heart to draw by the hippo's head.
+  extra: Extra | null;
 }
 
 export function attach(canvas: HTMLCanvasElement, options?: StageOptions): StageView {
@@ -450,28 +455,67 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     pet.bubble = { x: bx, y: by, w: bw, h: bh };
   }
 
-  // A new line makes the pet bounce. The bounce is only drawn.
-  // Walking and bumps still use x and y.
+  // A new line makes the pet react in its own way (shared/reactions.ts). Dancing wins
+  // over talking. The reaction is only drawn: walking and bumps still use x and y.
   function talkBounce(pet: Pet, now: number): Bounce {
     const dancing = pet.danceUntil > now;
     const talking = pet.speechUntil > now;
     if (!dancing && !talking) {
-      return { hop: 0, wiggle: 0, excited: false };
+      return { hop: 0, wiggle: 0, excited: false, flip: false, extra: null };
     }
-    // Dance is a big hop. A normal line is a big hop at first, then a small one.
-    let age = 0;
-    let excited = false;
     if (dancing) {
-      age = now - (pet.danceUntil - DANCE_MS);
-      excited = true;
-    } else {
-      age = now - (pet.speechUntil - SPEECH_MS);
-      excited = age < TALK_MS;
+      // Dance is the same big, fast hop for every hippo.
+      const danceAge = now - (pet.danceUntil - DANCE_MS);
+      return {
+        hop: Math.abs(Math.sin((danceAge / 150) * Math.PI)) * 28,
+        wiggle: Math.sin(danceAge / 70) * 4,
+        excited: true,
+        flip: false,
+        extra: null
+      };
     }
-    const period = excited ? 150 : 420;
-    const hop = Math.abs(Math.sin((age / period) * Math.PI)) * (excited ? 28 : 7);
-    const wiggle = excited ? Math.sin(age / 70) * 4 : 0;
-    return { hop: hop, wiggle: wiggle, excited: excited };
+    const age = now - (pet.speechUntil - SPEECH_MS);
+    const reaction = reactionFor(pet.shape, age);
+    if (age < TALK_MS) {
+      return { hop: reaction.lift, wiggle: reaction.dx, excited: reaction.fast, flip: reaction.flip, extra: reaction.extra };
+    }
+    // After the reaction, a small idle hop while the bubble shows. A "z" or heart may
+    // still be fading out.
+    return {
+      hop: Math.abs(Math.sin((age / 420) * Math.PI)) * 7,
+      wiggle: 0,
+      excited: false,
+      flip: false,
+      extra: reaction.extra
+    };
+  }
+
+  // Snoozy's "z" or Huggy's heart, by the hippo's head. Near the head means the front
+  // of the hippo, which is the right side when it faces right.
+  function drawExtra(pet: Pet, extra: Extra, facing: number): void {
+    const centerX = pet.drawX + pet.width / 2;
+    const x = centerX + (extra.kind === 'z' ? extra.dx * facing : extra.dx);
+    const y = pet.drawY - extra.rise;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, extra.alpha));
+    if (extra.kind === 'z') {
+      ctx.fillStyle = '#4a3f38';
+      ctx.font = '800 15px ui-rounded, "Nunito", "Segoe UI Rounded", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('z', x, y + 12);
+      ctx.font = '800 10px ui-rounded, "Nunito", "Segoe UI Rounded", system-ui, sans-serif';
+      ctx.fillText('z', x + 8 * facing, y + 2);
+    } else {
+      // A small heart: two rounded lobes meeting at a point.
+      const size = 9;
+      ctx.fillStyle = '#d9a5a0';
+      ctx.beginPath();
+      ctx.moveTo(x, y + size * 0.9);
+      ctx.bezierCurveTo(x - size * 1.3, y, x - size * 0.6, y - size * 0.9, x, y - size * 0.25);
+      ctx.bezierCurveTo(x + size * 0.6, y - size * 0.9, x + size * 1.3, y, x, y + size * 0.9);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   // Show the handles on a box that the mouse is over or that was pressed last:
@@ -619,7 +663,10 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       const floatY = pet.shape === 'ghost' ? Math.sin(nowMs / 380 + (pet.phase || 0)) * 8 : 0;
       pet.drawX = pet.x + bounce.wiggle;
       pet.drawY = pet.y - bounce.hop + floatY;
-      drawPet(ctx, pet.shape, frame, pet.color, pet.drawX, pet.drawY, pet.facing || 1);
+      // A flip turns the drawing only. The pet's real facing doesn't change.
+      const facing = (pet.facing || 1) * (bounce.flip ? -1 : 1);
+      drawPet(ctx, pet.shape, frame, pet.color, pet.drawX, pet.drawY, facing);
+      if (bounce.extra) drawExtra(pet, bounce.extra, facing);
     }
     for (let i = 0; i < session.pets.length; i++) {
       drawBubble(session.pets[i], session.pets[i].drawX, session.pets[i].drawY, now);
