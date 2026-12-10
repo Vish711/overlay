@@ -1,5 +1,5 @@
-// Cybersecurity checks: a password that matches the username, a pause after
-// five wrong passwords, a long password, a short room id, too many rooms,
+// Cybersecurity checks: a password that is too easy or includes the username,
+// a pause after five wrong passwords, a long password, a short room id, too many rooms,
 // a pause after five sign-ups, a full room, and a sign-out that deletes the token.
 // Each refusal answers with a sentence and leaves the server up.
 // The server here uses the in-memory store, so these tests never touch Firestore.
@@ -129,17 +129,45 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     });
   });
 
-  // The password and the username are the same word, so sign-up is refused.
+  // The password contains the username, so sign-up is refused.
   // Capitals do not make them different. This calls the in-memory store directly.
-  test('a password cannot be the username', async function () {
+  // No token comes back, and the same name can still be created with a real phrase.
+  test('a password cannot include the username', async function () {
     const db = openMemoryStore();
-    await assert.rejects(createAccount(db, 'password1', 'password1'), /cannot be the username/);
-    await assert.rejects(createAccount(db, 'Password1', 'password1'), /cannot be the username/);
+    await assert.rejects(createAccount(db, 'password1', 'password1'), /cannot include your username/);
+    await assert.rejects(createAccount(db, 'Password1', 'password1'), /cannot include your username/);
     const reply = await post('/api/signup', { username: 'password1', password: 'password1' });
     assert.equal(reply.status, 400);
-    assert.equal(reply.data.error, 'The password cannot be the username.');
+    assert.equal(reply.data.error, 'The password cannot include your username.');
+    assert.equal(reply.data.token, undefined);
     const login = await post('/api/login', { username: 'password1', password: 'password1' });
     assert.equal(login.status, 401);
+    const made = await post('/api/signup', { username: 'password1', password: 'secret pass' });
+    assert.equal(made.status, 200);
+    await stillUp();
+  });
+
+  // A listed word, aaaa, and 1234 are refused. A phrase with a symbol and an emoji is not.
+  // The refusal is a sentence. The account is not created, and a later sign-up still works.
+  test('an easy password is refused, and a phrase is allowed', async function () {
+    const easy = 'That password is too easy to guess.';
+    const word = await post('/api/signup', { username: 'easy_user', password: 'sunshine' });
+    assert.equal(word.status, 400);
+    assert.equal(word.data.error, easy);
+    assert.equal(word.data.token, undefined);
+    const same = await post('/api/signup', { username: 'easy_user', password: 'aaaaaaaa' });
+    assert.equal(same.status, 400);
+    assert.equal(same.data.error, easy);
+    const seq = await post('/api/signup', { username: 'easy_user', password: '12345678' });
+    assert.equal(seq.status, 400);
+    assert.equal(seq.data.error, easy);
+    const brand = await post('/api/signup', { username: 'easy_user', password: 'motto motto pet' });
+    assert.equal(brand.status, 400);
+    assert.equal(brand.data.error, 'The password cannot include MottoMotto.');
+    const ok = await post('/api/signup', { username: 'easy_user', password: 'my hippo 🐴' });
+    assert.equal(ok.status, 200);
+    const again = await post('/api/login', { username: 'easy_user', password: 'my hippo 🐴' });
+    assert.equal(again.status, 200);
     await stillUp();
   });
 
@@ -152,7 +180,7 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     const login = await post('/api/login', { username: 'long_user', password: tooLong });
     assert.equal(login.status, 400);
     assert.equal(login.data.error, 'Passwords can be at most 72 characters.');
-    const ok = await post('/api/signup', { username: 'long_user', password: 'a'.repeat(72) });
+    const ok = await post('/api/signup', { username: 'long_user', password: 'secret pass '.repeat(6) });
     assert.equal(ok.status, 200);
     await stillUp();
   });
@@ -184,13 +212,14 @@ describe('cybersecurity', { concurrency: 1 }, function () {
   // Six homes, six people. The seventh account is told the room is full,
   // and the six who got in are still listed.
   test('a seventh person cannot join a full room', async function () {
-    const room = 'full-room';
     const windows: Inbox[] = [];
+    let room = '';
     for (let i = 0; i < 6; i++) {
       const person = await signUp('full_' + i);
       const win = await connect();
       win.send(joinMsg(person.token, room));
-      await waitFor(win, 'joined');
+      const joined = await waitFor(win, 'joined');
+      if (!room) room = joined.roomId || '';
       windows.push(win);
     }
     const extra = await signUp('full_extra');
@@ -220,25 +249,29 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     win.close();
   });
 
-  // "ab" is too easy to guess. A blank id still gets a room the server names.
-  test('a short room id is refused, and a blank one still joins', async function () {
+  // A word does not open a room. A blank id gets one the server names.
+  // A guess that looks real, but is not open, does not kick them out.
+  test('a word is refused, and a blank room id still joins', async function () {
     const who = await signUp('room_id_user');
     const win = await connect();
-    win.send(joinMsg(who.token, 'goodroom'));
-    await waitFor(win, 'joined');
-    win.send(joinMsg(who.token, 'ab'));
+    win.send(joinMsg(who.token, ''));
+    const opened = await waitFor(win, 'joined');
+    assert.match(opened.roomId || '', /^room-[0-9a-f]{24}$/);
+    win.send(joinMsg(who.token, 'test'));
     const refused = await waitFor(win, 'error');
-    assert.equal(refused.text, 'Room ids are 4 to 32 letters, numbers, and dashes.');
+    assert.equal(refused.text, 'Leave the box blank for a new room, or paste the room id you were given.');
     // Still in the room they already joined. A line from here still goes out.
     win.send(JSON.stringify({ type: 'pet', text: 'still in', name: 'Cat', shape: 'cat', color: '#ff6b6b' }));
     const line = await waitFor(win, function (msg) { return msg.type === 'pet' && msg.text === 'still in'; });
     assert.equal(line.text, 'still in');
-    const beforeBlank = win.inbox.length;
-    win.send(joinMsg(who.token, ''));
-    const joined = await waitFor(win, function (msg) {
-      return win.inbox.indexOf(msg) >= beforeBlank && msg.type === 'joined';
+    win.send(joinMsg(who.token, 'room-' + 'a'.repeat(24)));
+    const closed = await waitFor(win, function (msg) {
+      return msg.type === 'error' && msg.text === 'That room is not open.';
     });
-    assert.match(joined.roomId || '', /^room-/);
+    assert.equal(closed.text, 'That room is not open.');
+    win.send(JSON.stringify({ type: 'pet', text: 'still here', name: 'Cat', shape: 'cat', color: '#ff6b6b' }));
+    const again = await waitFor(win, function (msg) { return msg.type === 'pet' && msg.text === 'still here'; });
+    assert.equal(again.text, 'still here');
     await stillUp();
     win.close();
   });
@@ -288,24 +321,26 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     });
     const wins: Inbox[] = [];
     try {
+      let firstRoom = '';
       for (let i = 0; i < MAX_ROOMS; i++) {
         const person = await post('/api/signup', { username: 'rcap_' + i, password: 'secret pass' }, extraPort);
         assert.equal(person.status, 200);
         const win = await connect(extraPort);
-        win.send(joinMsg(person.data.token || '', 'rcap' + i));
-        await waitFor(win, 'joined');
+        win.send(joinMsg(person.data.token || '', ''));
+        const joined = await waitFor(win, 'joined');
+        if (!firstRoom) firstRoom = joined.roomId || '';
         wins.push(win);
       }
       const extraPerson = await post('/api/signup', { username: 'rcap_extra', password: 'secret pass' }, extraPort);
       assert.equal(extraPerson.status, 200);
       const extraWin = await connect(extraPort);
       wins.push(extraWin);
-      extraWin.send(joinMsg(extraPerson.data.token || '', 'rcap-extra'));
+      extraWin.send(joinMsg(extraPerson.data.token || '', ''));
       const refused = await waitFor(extraWin, 'error');
       assert.equal(refused.text, 'Too many rooms are open right now.');
-      // That room was not created, so a second try is refused the same way.
+      // A second new room is refused the same way.
       const beforeSecond = extraWin.inbox.length;
-      extraWin.send(joinMsg(extraPerson.data.token || '', 'rcap-extra'));
+      extraWin.send(joinMsg(extraPerson.data.token || '', ''));
       const againRefused = await waitFor(extraWin, function (msg) {
         return extraWin.inbox.indexOf(msg) >= beforeSecond && msg.type === 'error';
       });
@@ -314,7 +349,7 @@ describe('cybersecurity', { concurrency: 1 }, function () {
       assert.equal(again.status, 200);
       const againWin = await connect(extraPort);
       wins.push(againWin);
-      againWin.send(joinMsg(again.data.token || '', 'rcap0'));
+      againWin.send(joinMsg(again.data.token || '', firstRoom));
       await waitFor(againWin, 'joined');
       assert.equal((await get('/info', extraPort)).status, 200);
     } finally {

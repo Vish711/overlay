@@ -341,8 +341,10 @@ async function sendAccount(path: string): Promise<void> {
     accountNote.textContent = 'Type a username and password.';
     return;
   }
-  // Too short or too long: say so here, and do not send it. A signed-in person stays signed in.
-  const lengthProblem = passwordError(password);
+  // Sign-up checks the whole password. Log-in only checks the length, so an old
+  // password still works. A problem is shown here and nothing is sent.
+  // A signed-in person stays signed in.
+  const lengthProblem = path === '/api/signup' ? passwordError(password, username) : passwordError(password);
   if (lengthProblem) {
     accountNote.textContent = lengthProblem;
     showNote(lengthProblem);
@@ -624,7 +626,7 @@ function onMessage(msg: RoomMessage): void {
 
 joinBtn.addEventListener('click', function () {
   const typed = roomInput.value.trim();
-  // A bad room id is shown here, and this window stays in the room it already joined.
+  // A word, or an id we were not given, is shown here. This window stays in its room.
   const idProblem = roomIdError(typed);
   if (idProblem) {
     showNote(idProblem);

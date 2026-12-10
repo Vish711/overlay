@@ -38,12 +38,11 @@ export async function createAccount(store: Store, username: string, password: st
   if (!USERNAME_PATTERN.test(username)) {
     throw new Error('Usernames are 3 to 20 letters, numbers, or underscores.');
   }
-  const lengthProblem = passwordError(password);
+  // Length, the username, MottoMotto, and easy guesses.
+  // The page uses this same check, so the sentence matches.
+  // We do not ask for a password hint or a security question.
+  const lengthProblem = passwordError(password, username);
   if (lengthProblem) throw new Error(lengthProblem);
-  // The password cannot be the username. Capitals do not make them different.
-  if (password.toLowerCase() === username.toLowerCase()) {
-    throw new Error('The password cannot be the username.');
-  }
   if (await store.findAccountByName(username)) throw new Error('That username is taken.');
 
   const id = randomUUID();

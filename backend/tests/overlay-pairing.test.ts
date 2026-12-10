@@ -101,11 +101,20 @@ function signUp(username: string): Promise<{ token: string; userId: string }> {
   });
 }
 
-async function roomWindow(token: string, roomId: string): Promise<Win> {
+// The first window with a label gets a random room. Later windows with that label join it.
+const openedRooms = new Map<string, string>();
+
+async function roomWindow(token: string, label: string): Promise<Win> {
+  const known = openedRooms.get(label) || '';
   const win = await connect();
-  win.send({ type: 'join', token: token, roomId: roomId });
-  await waitFor(win, function (msg) { return msg.type === 'joined'; });
+  win.send({ type: 'join', token: token, roomId: known });
+  const joined = await waitFor(win, function (msg) { return msg.type === 'joined'; });
+  if (!known && joined.roomId) openedRooms.set(label, joined.roomId);
   return win;
+}
+
+function roomOf(label: string): string {
+  return openedRooms.get(label) || '';
 }
 
 async function overlayWindow(token: string): Promise<Win> {
@@ -139,7 +148,7 @@ describe('overlay pairing on a hosted server', { concurrency: 1 }, function () {
     await waitFor(overlay, watching(null));
 
     const win = await roomWindow(ada.token, 'ada-room');
-    await waitFor(overlay, watching('ada-room'));
+    await waitFor(overlay, watching(roomOf('ada-room')));
     win.close();
     overlay.close();
   });
@@ -148,7 +157,7 @@ describe('overlay pairing on a hosted server', { concurrency: 1 }, function () {
     const kit = await signUp('kit_pair');
     const win = await roomWindow(kit.token, 'kit-room');
     const overlay = await overlayWindow(kit.token);
-    await waitFor(overlay, watching('kit-room'));
+    await waitFor(overlay, watching(roomOf('kit-room')));
     win.close();
     overlay.close();
   });
@@ -160,14 +169,14 @@ describe('overlay pairing on a hosted server', { concurrency: 1 }, function () {
     const benOverlay = await overlayWindow(ben.token);
 
     const amyWin = await roomWindow(amy.token, 'amy-room');
-    await waitFor(amyOverlay, watching('amy-room'));
+    await waitFor(amyOverlay, watching(roomOf('amy-room')));
 
     const benWin = await roomWindow(ben.token, 'ben-room');
-    await waitFor(benOverlay, watching('ben-room'));
+    await waitFor(benOverlay, watching(roomOf('ben-room')));
 
     await pause(150);
-    assert.equal(lastWatched(amyOverlay), 'amy-room');
-    assert.equal(lastWatched(benOverlay), 'ben-room');
+    assert.equal(lastWatched(amyOverlay), roomOf('amy-room'));
+    assert.equal(lastWatched(benOverlay), roomOf('ben-room'));
 
     for (const win of [amyWin, benWin, amyOverlay, benOverlay]) win.close();
   });
@@ -181,8 +190,8 @@ describe('overlay pairing on a hosted server', { concurrency: 1 }, function () {
     const eveWin = await roomWindow(eve.token, 'shared-room');
     const deeOverlay = await overlayWindow(dee.token);
     const eveOverlay = await overlayWindow(eve.token);
-    await waitFor(deeOverlay, watching('shared-room'));
-    await waitFor(eveOverlay, watching('shared-room'));
+    await waitFor(deeOverlay, watching(roomOf('shared-room')));
+    await waitFor(eveOverlay, watching(roomOf('shared-room')));
 
     calWin.send({ type: 'pet', text: 'sit please', name: 'Cat', shape: 'cat', color: '#ff6b6b', to: dee.userId });
     const isLine = function (msg: RoomMessage): boolean { return msg.type === 'pet' && msg.text === 'sit please'; };
@@ -205,22 +214,22 @@ describe('overlay pairing on a hosted server', { concurrency: 1 }, function () {
     const hopWin = await roomWindow(hop.token, 'stay-room');
     const giaOverlay = await overlayWindow(gia.token);
     const hopOverlay = await overlayWindow(hop.token);
-    await untilWatched(giaOverlay, 'stay-room');
-    await untilWatched(hopOverlay, 'stay-room');
+    await untilWatched(giaOverlay, roomOf('stay-room'));
+    await untilWatched(hopOverlay, roomOf('stay-room'));
 
     giaWin.send({ type: 'leave' });
     await untilWatched(giaOverlay, null);
     await pause(150);
-    assert.equal(lastWatched(hopOverlay), 'stay-room');
+    assert.equal(lastWatched(hopOverlay), roomOf('stay-room'));
 
     hopWin.send({ type: 'pet', text: 'still here', name: 'Cat', shape: 'cat', color: '#ff6b6b' });
     await waitFor(hopWin, function (msg) { return msg.type === 'pet' && msg.text === 'still here'; });
     await waitFor(hopOverlay, function (msg) { return msg.type === 'pet' && msg.text === 'still here'; });
     assert.equal(giaOverlay.inbox.some(function (msg) { return msg.type === 'pet' && msg.text === 'still here'; }), false);
 
-    giaWin.send({ type: 'join', token: gia.token, roomId: 'stay-room' });
+    giaWin.send({ type: 'join', token: gia.token, roomId: roomOf('stay-room') });
     await waitFor(giaWin, function (msg) { return msg.type === 'joined'; });
-    await untilWatched(giaOverlay, 'stay-room');
+    await untilWatched(giaOverlay, roomOf('stay-room'));
 
     giaWin.send({ type: 'pet', text: 'back again', name: 'Cat', shape: 'cat', color: '#ff6b6b' });
     await waitFor(giaOverlay, function (msg) { return msg.type === 'pet' && msg.text === 'back again'; });

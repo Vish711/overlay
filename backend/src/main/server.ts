@@ -24,7 +24,9 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../../../shared/actions.js';
 import { allowLine, cleanChatText } from '../../../shared/chat.js';
-import { addOneTry, MAX_ROOMS, roomIdError, tooManyRooms, waitMessage } from '../../../shared/limits.js';
+import { addOneTry, MAX_ROOMS, roomIdError, roomKey, tooManyRooms, waitMessage } from '../../../shared/limits.js';
+import { makeRoomId } from '../../../shared/room-id.js';
+import { pageHeaders } from '../../../shared/page-headers.js';
 import type { PetNote, RoomMessage } from '../../../shared/types.js';
 import { openFirestoreStore } from '../backend/firestore-store.js';
 import type { Store } from '../backend/store.js';
@@ -189,7 +191,7 @@ export function createOverlayServer(options?: { store?: Store; pairByIp?: boolea
     try {
       handleRequest(req, res, server, world);
     } catch (err) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.writeHead(400, pageHeaders('text/plain'));
       res.end('Bad request');
     }
   });
@@ -325,19 +327,24 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
     send(ws, { type: 'error', text: 'Sign in before you join a room.' });
     return;
   }
-  // A typed room id has to be long enough to guess. A blank one lets the server pick.
+  // A blank box asks for a new room. A pasted id has to be one we handed out.
   // Say no before leaving the room they are already in.
-  const typed = String(msg.roomId || '').trim();
+  const typed = roomKey(msg.roomId);
   const idProblem = roomIdError(typed);
   if (idProblem) {
     send(ws, { type: 'error', text: idProblem });
     return;
   }
-  const roomId = typed || ('room-' + shortId());
+  const before = typed ? world.rooms.get(typed) : undefined;
+  // Pasting an id does not create a room. A guess of a closed room stops here.
+  if (typed && !before) {
+    send(ws, { type: 'error', text: 'That room is not open.' });
+    return;
+  }
+  const roomId = typed || freshRoomId(world);
 
   // One account, one window per room. A window that closed without saying
   // goodbye has already left the room, so the new window replaces it.
-  const before = world.rooms.get(roomId);
   const existing = before ? before.members.get(account.id) : undefined;
   if (existing && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
     send(ws, { type: 'error', text: 'You are already in this room in another window.' });
@@ -814,7 +821,7 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 }
 
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.writeHead(status, pageHeaders('application/json'));
   res.end(JSON.stringify(data));
 }
 
@@ -1027,7 +1034,7 @@ export function normalizeIp(address: string | undefined): string {
 }
 
 function cleanRoomId(value: string | null | undefined): string {
-  const text = String(value || '').trim();
+  const text = roomKey(value);
   if (!text || roomIdError(text)) return '';
   return text;
 }
@@ -1072,6 +1079,13 @@ function shortId(): string {
   return Math.random().toString(36).slice(2, 8);
 }
 
+// A brand new room name. If the one we just made is already open, make another.
+function freshRoomId(world: World): string {
+  let id = makeRoomId();
+  while (world.rooms.has(id)) id = makeRoomId();
+  return id;
+}
+
 export function lanAddresses(): string[] {
   const nets = os.networkInterfaces();
   const found: string[] = [];
@@ -1104,7 +1118,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, serv
       // LAN addresses mean nothing on a hosted server, so the page shows no hint there.
       addresses: onFly() ? [] : lanAddresses()
     });
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.writeHead(200, pageHeaders('application/json'));
     res.end(body);
     return;
   }
@@ -1130,12 +1144,12 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, serv
   }
 
   if (url === '/favicon.ico') {
-    res.writeHead(204);
+    res.writeHead(204, pageHeaders());
     res.end();
     return;
   }
 
-  res.writeHead(404, { 'Content-Type': 'text/plain' });
+  res.writeHead(404, pageHeaders('text/plain'));
   res.end('Not found');
 }
 
@@ -1145,13 +1159,13 @@ function sendFromDir(res: http.ServerResponse, rootDir: string, relativeUrl: str
   const root = path.resolve(rootDir);
   const filePath = path.resolve(rootDir, relativeUrl);
   if (filePath !== root && filePath.indexOf(root + path.sep) !== 0) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.writeHead(403, pageHeaders('text/plain'));
     res.end('Forbidden');
     return;
   }
   const ext = path.extname(filePath).toLowerCase();
   if (ext !== '.js' && ext !== '.css' && ext !== '.html') {
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.writeHead(404, pageHeaders('text/plain'));
     res.end('Not found');
     return;
   }
@@ -1161,7 +1175,7 @@ function sendFromDir(res: http.ServerResponse, rootDir: string, relativeUrl: str
 function sendFile(res: http.ServerResponse, filePath: string): void {
   fs.readFile(filePath, function (err, data) {
     if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.writeHead(404, pageHeaders('text/plain'));
       res.end('Not found');
       return;
     }
@@ -1171,10 +1185,7 @@ function sendFile(res: http.ServerResponse, filePath: string): void {
       '.js': 'text/javascript; charset=utf-8',
       '.css': 'text/css; charset=utf-8'
     };
-    res.writeHead(200, {
-      'Content-Type': types[ext] || 'application/octet-stream',
-      'Cache-Control': 'no-store'
-    });
+    res.writeHead(200, pageHeaders(types[ext] || 'application/octet-stream'));
     res.end(data);
   });
 }

@@ -104,6 +104,14 @@ function joinMsg(token: string, roomId: string, extra?: Record<string, unknown>)
   return JSON.stringify(Object.assign({ type: 'join', token: token, roomId: roomId }, extra || {}));
 }
 
+// Blank room id asks the server for a new one. A second person joins that id.
+async function enter(token: string, roomId: string): Promise<{ win: Inbox; roomId: string }> {
+  const win = await connect();
+  win.send(joinMsg(token, roomId));
+  const joined = await waitFor(win, 'joined');
+  return { win: win, roomId: joined.roomId || '' };
+}
+
 describe('browser server', { concurrency: 1 }, function () {
   before(function () {
     return new Promise(function (resolve) {
@@ -176,22 +184,23 @@ describe('browser server', { concurrency: 1 }, function () {
     assert.equal(idle.roomId, null);
 
     const ada = await signUp('ada_pets');
-    const adaWin = await connect();
-    adaWin.send(joinMsg(ada.token, 'demo', { name: 'anything' }));
-    const joined = await waitFor(adaWin, 'joined');
-    assert.equal(joined.roomId, 'demo');
-    assert.equal(joined.userId, ada.userId);
+    const adaEntered = await enter(ada.token, '');
+    const adaWin = adaEntered.win;
+    const room = adaEntered.roomId;
+    assert.match(room, /^room-[0-9a-f]{24}$/);
+    const joined = adaWin.inbox.find(function (msg) { return msg.type === 'joined'; });
+    assert.equal(joined && joined.userId, ada.userId);
     // The name comes from the account, not from what the browser sent.
-    assert.equal(joined.name, 'ada_pets');
+    assert.equal(joined && joined.name, 'ada_pets');
 
     const watching = await waitFor(overlay, function (msg) {
-      return msg.type === 'watching' && msg.roomId === 'demo';
+      return msg.type === 'watching' && msg.roomId === room;
     });
-    assert.equal(watching.roomId, 'demo');
+    assert.equal(watching.roomId, room);
 
     const bea = await signUp('bea_pets');
-    const beaWin = await connect();
-    beaWin.send(joinMsg(bea.token, 'demo'));
+    const beaEntered = await enter(bea.token, room);
+    const beaWin = beaEntered.win;
     const presence = await waitFor(beaWin, function (msg) {
       return msg.type === 'presence' && !!msg.users && msg.users.length === 2;
     });
@@ -230,20 +239,20 @@ describe('browser server', { concurrency: 1 }, function () {
 
   test('a line to one person stays between those two', async function () {
     const ann = await signUp('ann_whisper');
-    const annWin = await connect();
-    annWin.send(joinMsg(ann.token, 'whisper'));
-    await waitFor(annWin, 'joined');
+    const annEntered = await enter(ann.token, '');
+    const annWin = annEntered.win;
+    const room = annEntered.roomId;
 
     const bob = await signUp('bob_whisper');
-    const bobWin = await connect();
-    bobWin.send(joinMsg(bob.token, 'whisper'));
+    const bobEntered = await enter(bob.token, room);
+    const bobWin = bobEntered.win;
     await waitFor(bobWin, function (msg) {
       return msg.type === 'presence' && !!msg.users && msg.users.length === 2;
     });
 
     const cam = await signUp('cam_whisper');
-    const camWin = await connect();
-    camWin.send(joinMsg(cam.token, 'whisper'));
+    const camEntered = await enter(cam.token, room);
+    const camWin = camEntered.win;
     await waitFor(camWin, function (msg) {
       return msg.type === 'presence' && !!msg.users && msg.users.length === 3;
     });
@@ -280,27 +289,29 @@ describe('browser server', { concurrency: 1 }, function () {
 
   test('the same account cannot be open twice in one room', async function () {
     const dup = await signUp('dup_user');
-    const first = await connect();
-    first.send(joinMsg(dup.token, 'dupe'));
-    await waitFor(first, 'joined');
+    const firstEntered = await enter(dup.token, '');
+    const first = firstEntered.win;
+    const room = firstEntered.roomId;
 
     const second = await connect();
-    second.send(joinMsg(dup.token, 'dupe'));
+    second.send(joinMsg(dup.token, room));
     const refused = await waitFor(second, 'error');
     assert.match(refused.text || '', /another window/);
 
-    // Once the first window is gone, the second can join.
+    // Once the first window is gone, that room is closed. A new blank join still works.
     first.close();
     await new Promise(function (resolve) { setTimeout(resolve, 150); });
-    second.send(joinMsg(dup.token, 'dupe'));
-    await waitFor(second, 'joined');
+    second.send(joinMsg(dup.token, ''));
+    const joined = await waitFor(second, 'joined');
+    assert.match(joined.roomId || '', /^room-[0-9a-f]{24}$/);
     second.close();
   });
 
   test('boxes are saved for each account and sent to all of its windows', async function () {
     const ed = await signUp('ed_boxes');
-    const edWin = await connect();
-    edWin.send(joinMsg(ed.token, 'boxes-room'));
+    const edEntered = await enter(ed.token, '');
+    const edWin = edEntered.win;
+    const room = edEntered.roomId;
     const start = await waitFor(edWin, 'boxes');
     assert.deepEqual(start.boxes, []);
 
@@ -321,14 +332,14 @@ describe('browser server', { concurrency: 1 }, function () {
 
     // Another account sees none of Ed's boxes, and cannot remove them.
     const ann = await signUp('ann_boxes');
-    const annWin = await connect();
-    annWin.send(joinMsg(ann.token, 'boxes-room'));
+    const annEntered = await enter(ann.token, room);
+    const annWin = annEntered.win;
     const annStart = await waitFor(annWin, 'boxes');
     assert.deepEqual(annStart.boxes, []);
     annWin.send(JSON.stringify({ type: 'box-remove', id: boxId }));
     await new Promise(function (resolve) { setTimeout(resolve, 100); });
-    const edStill = await connect();
-    edStill.send(joinMsg(ed.token, 'boxes-other-room'));
+    const edStillEntered = await enter(ed.token, '');
+    const edStill = edStillEntered.win;
     const stillThere = await waitFor(edStill, 'boxes');
     assert.equal((stillThere.boxes || []).length, 1);
 
@@ -377,8 +388,8 @@ describe('browser server', { concurrency: 1 }, function () {
 
   test('a home saved by one window reaches all of that account\'s windows', async function () {
     const hal = await signUp('hal_homes');
-    const win = await connect();
-    win.send(joinMsg(hal.token, 'homes-room'));
+    const entered = await enter(hal.token, '');
+    const win = entered.win;
     const start = await waitFor(win, 'homes');
     assert.deepEqual(start.homes, []);
 
@@ -401,7 +412,7 @@ describe('browser server', { concurrency: 1 }, function () {
     win.send(JSON.stringify({ type: 'account', token: rex.token, screen: { width: 200, height: 100 } }));
     win.send(JSON.stringify({ type: 'home-set', home: { slot: 0, x: 0.1, y: 0.5 } }));
     win.send(JSON.stringify({ type: 'home-set', home: { slot: 1, x: 0.85, y: 0.5 } }));
-    win.send(joinMsg(rex.token, 'round-room'));
+    win.send(joinMsg(rex.token, ''));
 
     const sent = await waitFor(win, function (msg) { return msg.type === 'round'; });
     const round = sent.round!;
@@ -414,15 +425,14 @@ describe('browser server', { concurrency: 1 }, function () {
 
   test('a window is warned when its room has more pets than homes', async function () {
     const tom = await signUp('tom_short');
-    const tomWin = await connect();
-    tomWin.send(joinMsg(tom.token, 'short-room'));
-    await waitFor(tomWin, 'joined');
+    const tomEntered = await enter(tom.token, '');
+    const tomWin = tomEntered.win;
 
     const kim = await signUp('kim_short');
     const win = await connect();
     win.send(JSON.stringify({ type: 'account', token: kim.token, screen: { width: 200, height: 100 } }));
     win.send(JSON.stringify({ type: 'home-set', home: { slot: 0, x: 0.1, y: 0.5 } }));
-    win.send(joinMsg(kim.token, 'short-room'));
+    win.send(joinMsg(kim.token, tomEntered.roomId));
 
     const warning = await waitFor(win, function (msg) {
       return msg.type === 'error' && /You have 1 home/.test(msg.text || '');
@@ -434,9 +444,8 @@ describe('browser server', { concurrency: 1 }, function () {
 
   test('a box with bad numbers is refused', async function () {
     const bad = await signUp('bad_boxes');
-    const win = await connect();
-    win.send(joinMsg(bad.token, 'bad-room'));
-    await waitFor(win, 'joined');
+    const entered = await enter(bad.token, '');
+    const win = entered.win;
     win.send(JSON.stringify({ type: 'box-add', box: { x: 1, y: 1, w: -5, h: 20 } }));
     const refused = await waitFor(win, 'error');
     assert.match(refused.text || '', /not valid/);
@@ -444,9 +453,8 @@ describe('browser server', { concurrency: 1 }, function () {
 
   test('junk input does not kill the room', async function () {
     const junk = await signUp('junk_user');
-    const win = await connect();
-    win.send(joinMsg(junk.token, 'junk-room'));
-    await waitFor(win, 'joined');
+    const entered = await enter(junk.token, '');
+    const win = entered.win;
     win.send('this is not json');
     win.send(JSON.stringify({ type: 'send', text: 'still here' }));
     const chat = await waitFor(win, function (msg) {
