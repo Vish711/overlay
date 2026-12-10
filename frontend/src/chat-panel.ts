@@ -5,6 +5,8 @@
 // hippo and use the arrow keys) to move it out of the way of a popup; the arrow button
 // puts it back in the corner. The browser remembers where you left it.
 //
+// The pink circle is the hippo this person is using. Picking another one redraws it.
+//
 // The room page uses it in a browser. The desktop app shows it on the full-screen
 // overlay, which floats above every other app, so it is built to be safe there:
 //  - It is always clearly a MottoMotto box: a hippo and a "Message your room" prompt.
@@ -18,7 +20,7 @@
 // up beside the bar as your line goes out. They are only drawn: they never take clicks.
 
 import { clampSpot, cleanChatText, CORNER_SPOT, parseSpot, type ChatSpot } from '../../shared/chat.js';
-import { drawPet } from '../../shared/sprites.js';
+import { drawPet, hippoByShape } from '../../shared/sprites.js';
 
 const LINE_MAX = 80;
 const KEY_STEP = 16;
@@ -56,6 +58,8 @@ export interface ChatPanel {
   setVisible: (visible: boolean) => void;
   // Floats a few z's or hearts up beside the bar. Nothing happens for null.
   celebrate: (kind: 'z' | 'heart' | null) => void;
+  // Draws this person's hippo in the pink circle. Call it again when they pick another.
+  setHippo: (shape: string) => void;
   contains: (x: number, y: number) => boolean;
   isDragging: () => boolean;
   area: () => { x: number; y: number; w: number; h: number } | null;
@@ -106,12 +110,16 @@ const STYLE = `
   padding: 0;
   border: none;
   border-radius: 999px;
-  background: #f3dcd7;
+  background-color: #f3dcd7;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 32px 32px;
   cursor: grab;
   touch-action: none;
 }
 .mm-chat.dragging .mm-chat-grip { cursor: grabbing; }
-.mm-chat-grip canvas { width: 26px; height: 26px; margin: 3px; display: block; image-rendering: pixelated; pointer-events: none; }
+/* The picture is painted onto the circle. The canvas is only where it is drawn. */
+.mm-chat-grip canvas { display: none; }
 .mm-chat-form select {
   flex: none;
   width: 92px;
@@ -252,8 +260,25 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
   icon.height = 64;
   icon.setAttribute('aria-hidden', 'true');
   const iconCtx = icon.getContext('2d');
-  if (iconCtx) drawPet(iconCtx, 'heart', 0, '#d4a59c', 0, 0, 1);
   grip.appendChild(icon);
+  // The pink circle shows the hippo this person is using.
+  // Empty spots in the picture are not painted, so the old hippo is cleared first
+  // or it would show through the new one. The same hippo is left as it is.
+  // The full-screen window is see-through, and a canvas on it does not show on
+  // this computer, so the circle would stay plain pink. The picture is painted
+  // onto the circle instead, which does show.
+  let hippoShape = '';
+  function setHippo(shape: string): void {
+    const pet = hippoByShape(shape);
+    if (pet.shape === hippoShape) return;
+    hippoShape = pet.shape;
+    grip.title = pet.name + '. Drag to move. Arrow keys move it too.';
+    if (!iconCtx) return;
+    iconCtx.clearRect(0, 0, icon.width, icon.height);
+    drawPet(iconCtx, pet.shape, 0, pet.color, 0, 0, 1);
+    grip.style.backgroundImage = 'url("' + icon.toDataURL() + '")';
+  }
+  setHippo('cat');
 
   const toSelect = make('select', '');
   toSelect.setAttribute('aria-label', 'Send to');
@@ -550,6 +575,7 @@ export function createChatPanel(options: ChatPanelOptions): ChatPanel {
       else layoutChanged();
     },
     celebrate: celebrate,
+    setHippo: setHippo,
     contains: function (x: number, y: number) {
       if (box.hidden) return false;
       const rect = box.getBoundingClientRect();

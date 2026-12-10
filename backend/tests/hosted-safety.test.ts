@@ -57,12 +57,12 @@ async function waitFor(win: Win, pred: (msg: RoomMessage) => boolean): Promise<R
 }
 
 // Sends one request. The path and body go out exactly as given, even when malformed.
-function request(method: string, path: string, body?: string): Promise<{ status: number | undefined; body: string }> {
+function request(method: string, path: string, body?: string): Promise<{ status: number | undefined; body: string; headers: http.IncomingHttpHeaders }> {
   return new Promise(function (resolve, reject) {
     const req = http.request({ hostname: '127.0.0.1', port: port, path: path, method: method, timeout: 1000 }, function (res) {
       let text = '';
       res.on('data', function (chunk: Buffer) { text += chunk.toString(); });
-      res.on('end', function () { resolve({ status: res.statusCode, body: text }); });
+      res.on('end', function () { resolve({ status: res.statusCode, body: text, headers: res.headers }); });
     });
     req.on('timeout', function () { req.destroy(new Error('no answer')); });
     req.on('error', reject);
@@ -76,12 +76,17 @@ async function signUp(username: string): Promise<{ token: string; userId: string
   return JSON.parse(reply.body) as { token: string; userId: string };
 }
 
+// The first person with a label gets a random room. The next person with that label joins it.
+const openedRooms = new Map<string, string>();
+
 // A signed-in person in a room, with a pet.
-async function personWithPet(username: string, roomId: string): Promise<{ win: Win; token: string; userId: string }> {
+async function personWithPet(username: string, label: string): Promise<{ win: Win; token: string; userId: string }> {
   const account = await signUp(username);
+  const known = openedRooms.get(label) || '';
   const win = await connect();
-  win.send({ type: 'join', token: account.token, roomId: roomId });
-  await waitFor(win, function (msg) { return msg.type === 'joined'; });
+  win.send({ type: 'join', token: account.token, roomId: known });
+  const joined = await waitFor(win, function (msg) { return msg.type === 'joined'; });
+  if (!known && joined.roomId) openedRooms.set(label, joined.roomId);
   win.send({ type: 'pet', shape: 'cat' });
   await waitFor(win, function (msg) { return msg.type === 'pet'; });
   return { win: win, token: account.token, userId: account.userId };
@@ -164,7 +169,7 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
 
   test('an overlay that has not signed in cannot watch a room by naming it', async function () {
     const ann = await personWithPet('ann_safe', 'ann-room');
-    const spy = await overlay('', 'ann-room');
+    const spy = await overlay('', openedRooms.get('ann-room'));
     assert.equal(watched(spy), null);
 
     ann.win.send({ type: 'pet', shape: 'cat', text: 'our plans' });
@@ -180,12 +185,13 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
   test('a signed-in overlay cannot watch a room its account has not joined', async function () {
     await personWithPet('bob_safe', 'bob-room');
     const eve = await signUp('eve_safe');
-    assert.equal(watched(await overlay(eve.token, 'bob-room')), null);
+    assert.equal(watched(await overlay(eve.token, openedRooms.get('bob-room'))), null);
   });
 
   test('a signed-in overlay can name a room its account is in', async function () {
     const cat = await personWithPet('cat_safe', 'cat-room');
-    assert.equal(watched(await overlay(cat.token, 'cat-room')), 'cat-room');
+    const catRoom = openedRooms.get('cat-room');
+    assert.equal(watched(await overlay(cat.token, catRoom)), catRoom);
   });
 
   test('an overlay that starts watching a room is told who is in it, and not told about overlays', async function () {
@@ -201,7 +207,7 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
     const dan = await personWithPet('dan_safe', 'dan-room');
     const fay = await personWithPet('fay_safe', 'dan-room');
     const danOverlay = await overlay(dan.token);
-    assert.equal(watched(danOverlay), 'dan-room');
+    assert.equal(watched(danOverlay), openedRooms.get('dan-room'));
 
     danOverlay.send({ type: 'remove', id: fay.userId });
     await pause(100);
@@ -209,6 +215,19 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
 
     danOverlay.send({ type: 'remove', id: dan.userId });
     await waitFor(fay.win, function (msg) { return msg.type === 'remove' && msg.id === dan.userId; });
+  });
+
+  test('a page cannot be framed, and only this site\'s scripts can run', async function () {
+    const page = await request('GET', '/');
+    assert.equal(page.status, 200);
+    assert.equal(page.headers['x-frame-options'], 'DENY');
+    assert.equal(page.headers['x-content-type-options'], 'nosniff');
+    const policy = String(page.headers['content-security-policy'] || '');
+    assert.match(policy, /frame-ancestors 'none'/);
+    assert.match(policy, /script-src 'self'/);
+    const info = await request('GET', '/info');
+    assert.equal(info.headers['x-frame-options'], 'DENY');
+    assert.equal((await request('GET', '/info')).status, 200);
   });
 
   // The chat box floats over other apps, so a line must not pass for something else.
@@ -245,7 +264,7 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
     quin.win.ws.close();
     await waitFor(pia.win, function (msg) { return msg.type === 'user_left'; });
     const back = await connect();
-    back.send({ type: 'join', token: quin.token, roomId: 'pia-room' });
+    back.send({ type: 'join', token: quin.token, roomId: openedRooms.get('pia-room') || '' });
     const snap = await waitFor(back, function (msg) { return msg.type === 'snapshot'; });
     const piaPet = (snap.pets || []).find(function (p) { return p.userId === pia.userId; });
     assert.ok(piaPet, 'Pia\'s pet is still in the room');
@@ -253,6 +272,35 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
     await pause(100);
     assert.equal(back.inbox.some(function (msg) { return msg.text === 'see you later'; }), false);
     back.ws.close();
+  });
+
+  test('the same line, a mashed line, and two links stay with the sender', async function () {
+    const ada = await personWithPet('ada_spam', 'spam-room');
+    const bea = await personWithPet('bea_spam', 'spam-room');
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'Hello' });
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'HELLO' });
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'hello' });
+    await waitFor(ada.win, function (msg) { return msg.type === 'error' && msg.text === 'You already said that.'; });
+    await pause(100);
+    const hellos = bea.win.inbox.filter(function (msg) {
+      return msg.type === 'send' && msg.userId === ada.userId && (msg.text || '').toLowerCase() === 'hello';
+    });
+    assert.equal(hellos.length, 2);
+    assert.equal(bea.win.inbox.some(function (msg) { return msg.type === 'error'; }), false);
+
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'aaaaaaaa' });
+    await waitFor(ada.win, function (msg) { return msg.type === 'error' && msg.text === 'That line is just the same character.'; });
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'see https://one.test/a and https://two.test/b' });
+    await waitFor(ada.win, function (msg) { return msg.type === 'error' && msg.text === 'Send one link at a time.'; });
+    await pause(100);
+    assert.equal(bea.win.inbox.some(function (msg) { return msg.text === 'aaaaaaaa'; }), false);
+    assert.equal(bea.win.inbox.some(function (msg) { return (msg.text || '').indexOf('two.test') !== -1; }), false);
+
+    // Still in the room: a normal line, and one link, both arrive for the friend.
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'see https://one.test/a' });
+    await waitFor(bea.win, function (msg) { return msg.type === 'send' && msg.text === 'see https://one.test/a'; });
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'a different line' });
+    await waitFor(bea.win, function (msg) { return msg.type === 'send' && msg.text === 'a different line'; });
   });
 
   test('a window that floods the chat is slowed down, and only it is told', async function () {

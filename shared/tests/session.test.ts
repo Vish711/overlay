@@ -126,6 +126,36 @@ test('watching no room clears the pets', function () {
   assert.equal(session.pets.length, 0);
 });
 
+test('a spoken line keeps the move and picture the room picked', function () {
+  const session = createSession();
+  applyMessage(session, {
+    type: 'pet',
+    id: 'u:ghost',
+    shape: 'ghost',
+    text: 'down',
+    userId: 'u',
+    userName: 'Bea',
+    name: 'Floaty',
+    color: '#98a4ad',
+    anim: 5,
+    effect: true
+  }, env(1000));
+  assert.equal(session.pets[0].anim, 5);
+  assert.equal(session.pets[0].effect, true);
+  applyMessage(session, {
+    type: 'pet',
+    id: 'u:ghost',
+    shape: 'ghost',
+    text: '',
+    userId: 'u',
+    userName: 'Bea',
+    name: 'Floaty',
+    color: '#98a4ad'
+  }, env(2000));
+  assert.equal(session.pets[0].anim, undefined);
+  assert.equal(session.pets[0].effect, false);
+});
+
 test('switching rooms clears the pets', function () {
   const session = createSession();
   session.roomId = 'a';

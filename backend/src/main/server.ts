@@ -23,7 +23,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../../../shared/actions.js';
-import { allowLine, cleanChatText } from '../../../shared/chat.js';
+import { allowLine, cleanChatText, rememberLine, spamNote } from '../../../shared/chat.js';
+import { addOneTry, MAX_ROOMS, roomIdError, roomKey, tooManyRooms, waitMessage } from '../../../shared/limits.js';
+import { makeRoomId } from '../../../shared/room-id.js';
+import { pageHeaders } from '../../../shared/page-headers.js';
 import type { PetNote, RoomMessage } from '../../../shared/types.js';
 import { openFirestoreStore } from '../backend/firestore-store.js';
 import type { Store } from '../backend/store.js';
@@ -44,6 +47,12 @@ const MAX_MESSAGE_BYTES = 16 * 1024;
 const LOGIN_FAILS = 5;
 const LOGIN_PAUSE_MS = 60 * 1000;
 const loginFails = new Map<string, { count: number; until: number }>();
+
+// Five new accounts from one address pause the next sign-up, same as a bad login.
+// The count lives in memory, so a restart clears it.
+const signups = new Map<string, { count: number; until: number }>();
+
+export { MAX_ROOMS };
 
 // A message when this username is paused, or null when a try is allowed.
 function loginPause(username: string): string | null {
@@ -68,6 +77,21 @@ function noteLoginFailure(username: string): void {
 
 function clearLoginFailures(username: string): void {
   loginFails.delete(username.toLowerCase());
+}
+
+// A message when this address is paused, or null when a sign-up is allowed.
+function signupPause(ip: string): string | null {
+  const row = signups.get(ip);
+  if (!row) return null;
+  return waitMessage(row.until, Date.now());
+}
+
+// Counts a new account from this address. The fifth one starts the pause.
+function noteSignup(ip: string): void {
+  const row = signups.get(ip);
+  const stillCounting = row && (row.until === 0 || row.until > Date.now());
+  const count = stillCounting ? row.count : 0;
+  signups.set(ip, addOneTry(count, Date.now(), LOGIN_PAUSE_MS));
 }
 
 // The port to listen on: PORT from the environment if set (a host may choose it), else 55556.
@@ -116,6 +140,8 @@ interface PersonSocket extends WebSocket {
   homeAlert?: string;
   // When this window's recent chat lines were sent, for the flood limit.
   lineTimes?: number[];
+  // The last two lines this window sent, for the spam check. Cleared on a new room.
+  recentLines?: string[];
 }
 
 interface Member {
@@ -144,6 +170,8 @@ interface World {
   accountSockets: Map<string, Set<PersonSocket>>;
   // Whether an overlay that has not signed in may pair with a room window by IP address.
   pairByIp: boolean;
+  // When true, five sign-ups from one address pause the next one.
+  limitSignups: boolean;
 }
 
 export interface OverlayApp {
@@ -154,13 +182,15 @@ export interface OverlayApp {
 
 // Tests pass their own store (see tests/memory-store.ts), so they never reach Firestore.
 // pairByIp defaults to on, except on Fly.io (FLY_APP_NAME is set there).
-export function createOverlayServer(options?: { store?: Store; pairByIp?: boolean }): OverlayApp {
+export function createOverlayServer(options?: { store?: Store; pairByIp?: boolean; limitSignups?: boolean }): OverlayApp {
   const world: World = {
     rooms: new Map(),
     overlays: new Set(),
     store: options && options.store ? options.store : openFirestoreStore(),
     accountSockets: new Map(),
-    pairByIp: options && options.pairByIp !== undefined ? options.pairByIp : !onFly()
+    pairByIp: options && options.pairByIp !== undefined ? options.pairByIp : !onFly(),
+    // On for the hosted app. A test turns it on for its own server.
+    limitSignups: options && options.limitSignups !== undefined ? options.limitSignups : onFly()
   };
 
   const server = http.createServer(function (req, res) {
@@ -168,7 +198,7 @@ export function createOverlayServer(options?: { store?: Store; pairByIp?: boolea
     try {
       handleRequest(req, res, server, world);
     } catch (err) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.writeHead(400, pageHeaders('text/plain'));
       res.end('Bad request');
     }
   });
@@ -304,11 +334,24 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
     send(ws, { type: 'error', text: 'Sign in before you join a room.' });
     return;
   }
-  const roomId = cleanRoomId(msg.roomId) || ('room-' + shortId());
+  // A blank box asks for a new room. A pasted id has to be one we handed out.
+  // Say no before leaving the room they are already in.
+  const typed = roomKey(msg.roomId);
+  const idProblem = roomIdError(typed);
+  if (idProblem) {
+    send(ws, { type: 'error', text: idProblem });
+    return;
+  }
+  const before = typed ? world.rooms.get(typed) : undefined;
+  // Pasting an id does not create a room. A guess of a closed room stops here.
+  if (typed && !before) {
+    send(ws, { type: 'error', text: 'That room is not open.' });
+    return;
+  }
+  const roomId = typed || freshRoomId(world);
 
   // One account, one window per room. A window that closed without saying
   // goodbye has already left the room, so the new window replaces it.
-  const before = world.rooms.get(roomId);
   const existing = before ? before.members.get(account.id) : undefined;
   if (existing && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
     send(ws, { type: 'error', text: 'You are already in this room in another window.' });
@@ -330,6 +373,14 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
     }
   }
 
+  // A brand new room, and the server already has as many as it keeps.
+  // Say no before leaving the room they are already in.
+  const roomProblem = tooManyRooms(world.rooms.size, !before);
+  if (roomProblem) {
+    send(ws, { type: 'error', text: roomProblem });
+    return;
+  }
+
   if (ws.roomId && ws.roomId !== roomId) leave(world, ws);
   ws.role = 'client';
   ws.joinedAt = Date.now();
@@ -343,6 +394,8 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
   }
   ws.userId = account.id;
   ws.roomId = roomId;
+  // A new room starts the spam check over, so an old line can be said again.
+  ws.recentLines = [];
   room.members.set(account.id, { ws: ws, id: account.id, name: account.username, role: 'client' });
 
   send(ws, { type: 'joined', roomId: roomId, userId: account.id, name: account.username });
@@ -359,6 +412,7 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
 
 function leave(world: World, ws: PersonSocket): void {
   stopRounds(ws);
+  ws.recentLines = [];
   if (!ws.roomId || !world.rooms.has(ws.roomId)) {
     ws.roomId = null;
     return;
@@ -384,6 +438,9 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
   const text = clip(msg.text, 80);
   const room = world.rooms.get(ws.roomId);
   if (!room) return;
+  // A repeated line, a mashed line, or two links is told only to the sender.
+  // They stay in the room, and the line is not counted toward the flood limit.
+  if (text && blockSpam(ws, text)) return;
   if (text && !allowChatLine(ws)) return;
 
   // A line can name one person. Anyone else in the room does not receive it.
@@ -430,7 +487,13 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
     return;
   }
 
+  if (!ws.recentLines) ws.recentLines = [];
+  rememberLine(ws.recentLines, text);
   const action = actionFromText(text);
+  // One roll for this line, for the hippo that person selected. Every screen uses it,
+  // so friends see the same move. The picture shows on about half of those lines.
+  const anim = Math.floor(Math.random() * 10);
+  const effect = Math.random() < 0.5;
   const heard: RoomMessage = {
     type: 'pet',
     id: pet.id,
@@ -443,7 +506,9 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
     roomId: pet.roomId,
     to: toId,
     toName: toName,
-    action: action
+    action: action,
+    anim: anim,
+    effect: effect
   };
   broadcastSome(world, ws.roomId, heard, ws.userId, toId);
   broadcastSome(world, ws.roomId, {
@@ -464,7 +529,10 @@ function handleChat(world: World, ws: PersonSocket, msg: RoomMessage): void {
   if (!ws.roomId || !ws.userId || !world.rooms.has(ws.roomId)) return;
   const text = clip(msg.text, 200);
   if (!text) return;
+  if (blockSpam(ws, text)) return;
   if (!allowChatLine(ws)) return;
+  if (!ws.recentLines) ws.recentLines = [];
+  rememberLine(ws.recentLines, text);
   broadcast(world, ws.roomId, {
     type: 'send',
     text: text,
@@ -749,7 +817,17 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, w
   const password = typeof body.password === 'string' ? body.password : '';
   try {
     if (url === '/api/signup') {
+      // On the hosted app, five new accounts from one address pause the next one.
+      const ip = normalizeIp(clientAddress(req));
+      if (world.limitSignups) {
+        const paused = signupPause(ip);
+        if (paused) {
+          sendJson(res, 429, { error: paused });
+          return;
+        }
+      }
       const account = await createAccount(world.store, username, password);
+      if (world.limitSignups) noteSignup(ip);
       sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
       return;
     }
@@ -792,7 +870,7 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 }
 
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.writeHead(status, pageHeaders('application/json'));
   res.end(JSON.stringify(data));
 }
 
@@ -1005,9 +1083,8 @@ export function normalizeIp(address: string | undefined): string {
 }
 
 function cleanRoomId(value: string | null | undefined): string {
-  const text = String(value || '').trim();
-  if (!text) return '';
-  if (!/^[a-zA-Z0-9-]{1,32}$/.test(text)) return '';
+  const text = roomKey(value);
+  if (!text || roomIdError(text)) return '';
   return text;
 }
 
@@ -1034,6 +1111,16 @@ function clip(value: string | undefined, max: number): string {
   return cleanChatText(value, max);
 }
 
+// The same line three times, a line of one character, or two links.
+// Only the sender is told. They stay in the room, and the line is not sent.
+function blockSpam(ws: PersonSocket, text: string): boolean {
+  if (!ws.recentLines) ws.recentLines = [];
+  const note = spamNote(text, ws.recentLines);
+  if (!note) return false;
+  send(ws, { type: 'error', text: note });
+  return true;
+}
+
 // The chat box is on top of everyone's screen, so one window may not fill it. Lines over
 // the limit are dropped, and only the sender is told.
 function allowChatLine(ws: PersonSocket): boolean {
@@ -1049,6 +1136,13 @@ function titleShape(shape: string): string {
 
 function shortId(): string {
   return Math.random().toString(36).slice(2, 8);
+}
+
+// A brand new room name. If the one we just made is already open, make another.
+function freshRoomId(world: World): string {
+  let id = makeRoomId();
+  while (world.rooms.has(id)) id = makeRoomId();
+  return id;
 }
 
 export function lanAddresses(): string[] {
@@ -1083,7 +1177,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, serv
       // LAN addresses mean nothing on a hosted server, so the page shows no hint there.
       addresses: onFly() ? [] : lanAddresses()
     });
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.writeHead(200, pageHeaders('application/json'));
     res.end(body);
     return;
   }
@@ -1109,12 +1203,12 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, serv
   }
 
   if (url === '/favicon.ico') {
-    res.writeHead(204);
+    res.writeHead(204, pageHeaders());
     res.end();
     return;
   }
 
-  res.writeHead(404, { 'Content-Type': 'text/plain' });
+  res.writeHead(404, pageHeaders('text/plain'));
   res.end('Not found');
 }
 
@@ -1124,13 +1218,13 @@ function sendFromDir(res: http.ServerResponse, rootDir: string, relativeUrl: str
   const root = path.resolve(rootDir);
   const filePath = path.resolve(rootDir, relativeUrl);
   if (filePath !== root && filePath.indexOf(root + path.sep) !== 0) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.writeHead(403, pageHeaders('text/plain'));
     res.end('Forbidden');
     return;
   }
   const ext = path.extname(filePath).toLowerCase();
   if (ext !== '.js' && ext !== '.css' && ext !== '.html') {
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.writeHead(404, pageHeaders('text/plain'));
     res.end('Not found');
     return;
   }
@@ -1140,7 +1234,7 @@ function sendFromDir(res: http.ServerResponse, rootDir: string, relativeUrl: str
 function sendFile(res: http.ServerResponse, filePath: string): void {
   fs.readFile(filePath, function (err, data) {
     if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.writeHead(404, pageHeaders('text/plain'));
       res.end('Not found');
       return;
     }
@@ -1150,10 +1244,7 @@ function sendFile(res: http.ServerResponse, filePath: string): void {
       '.js': 'text/javascript; charset=utf-8',
       '.css': 'text/css; charset=utf-8'
     };
-    res.writeHead(200, {
-      'Content-Type': types[ext] || 'application/octet-stream',
-      'Cache-Control': 'no-store'
-    });
+    res.writeHead(200, pageHeaders(types[ext] || 'application/octet-stream'));
     res.end(data);
   });
 }

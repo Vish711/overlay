@@ -1,3 +1,5 @@
+import type { Mark } from './reactions.js';
+
 // Pixel pets: the MottoMotto hippos.
 //
 // Every hippo is a 32 by 32 picture made of characters.
@@ -44,6 +46,43 @@ export const PETS: Animal[] = [
   { name: 'Dreamy', shape: 'star', color: '#b2a2b8' },
   { name: 'Huggy', shape: 'heart', color: '#d4a59c' }
 ];
+
+// The hippo for a shape id. An unknown id is Snoozy, the first one,
+// so the circle still has a picture instead of going blank.
+export function hippoByShape(shape: string): Animal {
+  for (let i = 0; i < PETS.length; i++) {
+    if (PETS[i].shape === shape) return PETS[i];
+  }
+  return PETS[0];
+}
+
+// Enough of a server message to decide whose hippo the pink circle shows.
+export interface HippoNote {
+  type?: string;
+  userId?: string;
+  shape?: string;
+  text?: string;
+  pets?: Array<{ userId?: string; shape?: string }>;
+}
+
+// The hippo this account is using, from a pet line or the list sent on join.
+// Null means leave the circle alone: a friend's pet, or a message that is not a pet.
+export function myHippoShape(myId: string, msg: HippoNote): string | null {
+  if (!myId || !msg) return null;
+  if (msg.type === 'pet') {
+    if (msg.userId !== myId || !msg.shape) return null;
+    return hippoByShape(msg.shape).shape;
+  }
+  // Joining sends every pet at once. Take ours, and skip the others.
+  if (msg.type === 'snapshot') {
+    const pets = msg.pets || [];
+    for (let i = 0; i < pets.length; i++) {
+      const pet = pets[i];
+      if (pet.userId === myId && pet.shape) return hippoByShape(pet.shape).shape;
+    }
+  }
+  return null;
+}
 
 // The bottom 6 rows: all feet down, then each pair of legs lifted in turn.
 const STAND = [
@@ -341,4 +380,83 @@ export function drawPet(ctx: CanvasRenderingContext2D, shape: string, frame: num
     }
   }
   ctx.restore();
+}
+
+// Pictures that sit around a hippo: under it (puddle, dust) or over it (stars, moon, hearts).
+// groundX and groundY are its feet on the floor, not the hopped drawing position.
+export function drawMarks(ctx: CanvasRenderingContext2D, marks: Mark[], groundX: number, groundY: number, layer: 'under' | 'over'): void {
+  for (let i = 0; i < marks.length; i++) {
+    const mark = marks[i];
+    const under = mark.kind === 'puddle' || mark.kind === 'dust';
+    if (layer === 'under' ? !under : under) continue;
+    ctx.save();
+    ctx.translate(groundX + mark.dx, groundY + mark.dy);
+    ctx.globalAlpha = Math.max(0, Math.min(1, mark.alpha));
+    if (mark.kind === 'puddle') {
+      ctx.fillStyle = '#8ec4d4';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, mark.size, Math.max(3, mark.size * 0.28), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#f7fcfe';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(-mark.size * 0.15, -1, mark.size * 0.45, Math.max(2, mark.size * 0.1), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (mark.kind === 'dust') {
+      ctx.fillStyle = '#c8b6a4';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, mark.size, mark.size * 0.62, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (mark.kind === 'star') {
+      ctx.rotate(mark.rot);
+      ctx.fillStyle = '#f2d98b';
+      ctx.beginPath();
+      const spikes = 4;
+      for (let s = 0; s < spikes * 2; s++) {
+        const radius = s % 2 === 0 ? mark.size : mark.size * 0.4;
+        const ang = (s / (spikes * 2)) * Math.PI * 2 - Math.PI / 2;
+        const px = Math.cos(ang) * radius;
+        const py = Math.sin(ang) * radius;
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+    } else if (mark.kind === 'squiggle') {
+      ctx.strokeStyle = '#3d322b';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-mark.size / 2, 0);
+      ctx.quadraticCurveTo(0, -7 * mark.rot, mark.size / 2, 2 * mark.rot);
+      ctx.stroke();
+    } else if (mark.kind === 'speed') {
+      ctx.strokeStyle = '#3d322b';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      const dir = mark.rot < 0 ? -1 : 1;
+      for (let line = 0; line < 3; line++) {
+        const y = (line - 1) * 5;
+        ctx.beginPath();
+        ctx.moveTo(dir * -mark.size / 2, y);
+        ctx.lineTo(dir * mark.size / 2, y);
+        ctx.stroke();
+      }
+    } else if (mark.kind === 'moon') {
+      ctx.fillStyle = '#f2d98b';
+      ctx.beginPath();
+      ctx.arc(0, 0, mark.size, 0.5, Math.PI * 1.7, false);
+      ctx.arc(mark.size * 0.4, -mark.size * 0.15, mark.size * 0.78, Math.PI * 1.5, 0.7, true);
+      ctx.fill();
+    } else {
+      const size = mark.size;
+      ctx.fillStyle = '#d9a5a0';
+      ctx.beginPath();
+      ctx.moveTo(0, size * 0.9);
+      ctx.bezierCurveTo(-size * 1.3, 0, -size * 0.6, -size * 0.9, 0, -size * 0.25);
+      ctx.bezierCurveTo(size * 0.6, -size * 0.9, size * 1.3, 0, 0, size * 0.9);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
 }

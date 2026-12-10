@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { allowLine, clampSpot, cleanChatText, CORNER_SPOT, parseSpot, pointInArea } from '../chat.js';
+import { allowLine, clampSpot, cleanChatText, CORNER_SPOT, parseSpot, pointInArea, rememberLine, spamNote } from '../chat.js';
 
 test('chat text loses characters that reverse or hide text', function () {
   // U+202E reverses the reading direction, so this would show as "google.com".
@@ -20,6 +20,28 @@ test('chat text keeps ordinary words, emoji and the joiners they need', function
 test('chat text is cut by character, never through the middle of an emoji', function () {
   assert.equal(cleanChatText('abcdef', 3), 'abc');
   assert.equal(cleanChatText('\u{1F99B}\u{1F99B}\u{1F99B}', 2), '\u{1F99B}\u{1F99B}');
+});
+
+test('the same line three times, one character, and two links are refused', function () {
+  const recent: string[] = [];
+  assert.equal(spamNote('Hello', recent), null);
+  rememberLine(recent, 'Hello');
+  assert.equal(spamNote('HELLO', recent), null);
+  rememberLine(recent, 'HELLO');
+  assert.equal(spamNote('hello', recent), 'You already said that.');
+  // A refused line is not recorded, so a different line is still allowed.
+  assert.equal(spamNote('a different line', recent), null);
+  rememberLine(recent, 'a different line');
+  assert.equal(spamNote('hello', recent), null);
+
+  assert.equal(spamNote('aaaaaaaa', []), 'That line is just the same character.');
+  assert.equal(spamNote('aaaa aaaa', []), 'That line is just the same character.');
+  assert.equal(spamNote('🐴🐴🐴🐴🐴🐴🐴🐴', []), 'That line is just the same character.');
+  assert.equal(spamNote('hello!!!', []), null);
+
+  assert.equal(spamNote('see https://one.test/a', []), null);
+  assert.equal(spamNote('see https://www.example.com', []), null);
+  assert.equal(spamNote('see https://one.test/a and https://two.test/b', []), 'Send one link at a time.');
 });
 
 test('the flood limit allows a burst, then waits for the window to pass', function () {

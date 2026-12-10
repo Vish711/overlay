@@ -20,8 +20,8 @@ import type { Poof } from '../../shared/poof.js';
 import type { SavedHome } from '../../shared/home-spots.js';
 import { applyMessage, createSession, SPEECH_MS, TALK_MS } from '../../shared/session.js';
 import type { ScreenEnv } from '../../shared/session.js';
-import { drawPet, frameCount } from '../../shared/sprites.js';
-import { reactionFor, type Extra } from '../../shared/reactions.js';
+import { drawMarks, drawPet, frameCount } from '../../shared/sprites.js';
+import { reactionFor, type Extra, type Mark } from '../../shared/reactions.js';
 import type { Pet, PetNote, RoomMessage, Spot } from '../../shared/types.js';
 import { boxFromCorners, findBoxAt, withoutBox, partAt, moveBox, resizeBox } from '../../shared/obstacles.js';
 import type { Box, Part } from '../../shared/obstacles.js';
@@ -89,6 +89,11 @@ interface Bounce {
   flip: boolean;
   // A "z" or a heart to draw by the hippo's head.
   extra: Extra | null;
+  // Squash and lean for the talk animations. 1 and 0 leave the drawing alone.
+  sx: number;
+  sy: number;
+  tilt: number;
+  effects: Mark[];
 }
 
 export function attach(canvas: HTMLCanvasElement, options?: StageOptions): StageView {
@@ -475,7 +480,7 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     const dancing = pet.danceUntil > now;
     const talking = pet.speechUntil > now;
     if (!dancing && !talking) {
-      return { hop: 0, wiggle: 0, excited: false, flip: false, extra: null };
+      return { hop: 0, wiggle: 0, excited: false, flip: false, extra: null, sx: 1, sy: 1, tilt: 0, effects: [] };
     }
     if (dancing) {
       // Dance is the same big, fast hop for every hippo.
@@ -485,13 +490,20 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
         wiggle: Math.sin(danceAge / 70) * 4,
         excited: true,
         flip: false,
-        extra: null
+        extra: null,
+        sx: 1,
+        sy: 1,
+        tilt: 0,
+        effects: []
       };
     }
     const age = now - (pet.speechUntil - SPEECH_MS);
-    const reaction = reactionFor(pet.shape, age);
+    const reaction = reactionFor(pet.shape, age, pet.text || '', {
+      index: pet.anim,
+      effect: pet.effect === true
+    });
     if (age < TALK_MS) {
-      return { hop: reaction.lift, wiggle: reaction.dx, excited: reaction.fast, flip: reaction.flip, extra: reaction.extra };
+      return { hop: reaction.lift, wiggle: reaction.dx, excited: reaction.fast, flip: reaction.flip, extra: reaction.extra, sx: reaction.sx, sy: reaction.sy, tilt: reaction.tilt, effects: reaction.effects };
     }
     // After the reaction, a small idle hop while the bubble shows. A "z" or heart may
     // still be fading out.
@@ -500,7 +512,11 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       wiggle: 0,
       excited: false,
       flip: false,
-      extra: reaction.extra
+      extra: reaction.extra,
+      sx: 1,
+      sy: 1,
+      tilt: 0,
+      effects: reaction.effects
     };
   }
 
@@ -751,12 +767,31 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
       pet.drawY = pet.y - bounce.hop + floatY;
       // A flip turns the drawing only. The pet's real facing doesn't change.
       const facing = (pet.facing || 1) * (bounce.flip ? -1 : 1);
-      // A poofing pet fades out inside its cloud and back in where it lands.
+      // A poofing pet fades out inside its cloud and back in where it lands, with its marks.
       const poof = poofs.get(pet);
       ctx.save();
       if (poof) ctx.globalAlpha = Math.max(0, Math.min(1, poofPetAlpha(poof, now)));
+      const groundX = pet.drawX + pet.width / 2;
+      const groundY = pet.drawY + pet.height + bounce.hop - (pet.shape === 'ghost' ? Math.sin(nowMs / 380 + (pet.phase || 0)) * 8 : 0);
+      drawMarks(ctx, bounce.effects, groundX, groundY, 'under');
+      const sx = bounce.sx || 1;
+      const sy = bounce.sy || 1;
+      const tilt = bounce.tilt || 0;
+      const shaped = sx !== 1 || sy !== 1 || tilt !== 0;
+      if (shaped) {
+        // Scale from the feet so a squash stays on the ground and a stretch grows upward.
+        const footX = pet.drawX + pet.width / 2;
+        const footY = pet.drawY + pet.height;
+        ctx.save();
+        ctx.translate(footX, footY);
+        ctx.rotate(tilt);
+        ctx.scale(sx, sy);
+        ctx.translate(-footX, -footY);
+      }
       drawPet(ctx, pet.shape, frame, pet.color, pet.drawX, pet.drawY, facing);
       if (bounce.extra) drawExtra(pet, bounce.extra, facing);
+      if (shaped) ctx.restore();
+      drawMarks(ctx, bounce.effects, groundX, groundY, 'over');
       ctx.restore();
     }
     // Clouds go over the pets, and speech bubbles over the clouds.

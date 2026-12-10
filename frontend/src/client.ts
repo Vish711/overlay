@@ -19,6 +19,8 @@ import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
 import type { Animal } from '../../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import { serverPageUrl, socketUrl } from '../../shared/server-url.js';
+import { rememberLine, spamNote } from '../../shared/chat.js';
+import { passwordError, roomIdError } from '../../shared/limits.js';
 import { accountFailureText, socketNotice } from '../../shared/security-notes.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
 
@@ -101,6 +103,8 @@ if (remembered && remembered.shape) {
     if (pets[i].shape === remembered.shape) chosen = pets[i];
   }
 }
+// The circle starts as the hippo they picked last time. Snoozy, if they never picked one.
+if (chat) chat.setHippo(chosen.shape);
 
 const stage = attach(stageCanvas, {
   note: mustEl('stage-note'),
@@ -338,6 +342,15 @@ async function sendAccount(path: string): Promise<void> {
     accountNote.textContent = 'Type a username and password.';
     return;
   }
+  // Sign-up checks the whole password. Log-in only checks the length, so an old
+  // password still works. A problem is shown here and nothing is sent.
+  // A signed-in person stays signed in.
+  const lengthProblem = path === '/api/signup' ? passwordError(password, username) : passwordError(password);
+  if (lengthProblem) {
+    accountNote.textContent = lengthProblem;
+    showNote(lengthProblem);
+    return;
+  }
   try {
     const res = await fetch(path, {
       method: 'POST',
@@ -431,6 +444,8 @@ function showPet(text: string, to?: string): boolean {
 
 function choosePet(pet: Animal): void {
   chosen = pet;
+  // This page's circle follows the pick. The desktop circle hears the save, below.
+  if (chat) chat.setHippo(pet.shape);
   if (petHidden) setPetHidden(false);
   markSelected();
   updateState({
@@ -442,6 +457,10 @@ function choosePet(pet: Animal): void {
   if (inRoom()) showPet('');
 }
 
+// The last two lines this page sent. The server checks too, so skipping the page
+// does not get the line into the room.
+const said: string[] = [];
+
 // Sends one line from the chat box, here or on the desktop overlay. A line can go
 // only to someone who is in the room now; anything else goes to everyone.
 function sendText(text: string, to: string): boolean {
@@ -449,8 +468,16 @@ function sendText(text: string, to: string): boolean {
     showNote('Type a line for your pet to say.');
     return false;
   }
+  // The same line, a mashed line, or two links. Shown here, and nothing is sent.
+  // This window stays in the room.
+  const spam = spamNote(text, said);
+  if (spam) {
+    showNote(spam);
+    return false;
+  }
   const target = to && to !== myId && roomPeople.some(function (user) { return user.id === to; }) ? to : '';
   if (showPet(text, target)) {
+    rememberLine(said, text);
     showNote(chosen.name + ' is saying it. ' + sendToNote(target));
     return true;
   }
@@ -568,6 +595,7 @@ function onMessage(msg: RoomMessage): void {
       shape: chosen.shape
     });
     describeRoom();
+    said.length = 0;
     showNote('');
     showChatReady();
     showPet('');
@@ -612,8 +640,10 @@ function onMessage(msg: RoomMessage): void {
 
 joinBtn.addEventListener('click', function () {
   const typed = roomInput.value.trim();
-  if (typed && !/^[a-zA-Z0-9-]{1,32}$/.test(typed)) {
-    showNote('Room ids use letters, numbers, and dashes.');
+  // A word, or an id we were not given, is shown here. This window stays in its room.
+  const idProblem = roomIdError(typed);
+  if (idProblem) {
+    showNote(idProblem);
     return;
   }
   sendJoin(typed);
@@ -622,6 +652,7 @@ joinBtn.addEventListener('click', function () {
 leaveBtn.addEventListener('click', function () {
   if (!inRoom()) return;
   sendJson({ type: 'leave' });
+  said.length = 0;
   joinedRoom = null;
   stage.session.roomId = null;
   stage.session.pets = [];

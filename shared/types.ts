@@ -20,6 +20,10 @@ export interface PetNote {
   userName: string;
   text: string;
   toName?: string;
+  // Which of this hippo's 10 talk moves to play. The room picks it once per line.
+  anim?: number;
+  // Whether this line also draws that hippo's picture (a puddle, stars, and so on).
+  effect?: boolean;
   roomId?: string;
   status?: string;
 }
@@ -83,6 +87,9 @@ export interface RoomMessage {
   to?: string;
   toName?: string;
   action?: string;
+  // Talk move and picture, chosen once on the server for this line.
+  anim?: number;
+  effect?: boolean;
   // Sign-in token, sent when a window joins.
   token?: string;
   // Box messages. A box is in pixels on the stage.
