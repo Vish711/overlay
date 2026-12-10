@@ -188,6 +188,15 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
     assert.equal(watched(await overlay(cat.token, 'cat-room')), 'cat-room');
   });
 
+  test('an overlay that starts watching a room is told who is in it, and not told about overlays', async function () {
+    const kit = await personWithPet('kit_safe', 'kit-room');
+    const lee = await personWithPet('lee_safe', 'kit-room');
+    const kitOverlay = await overlay(kit.token);
+    const presence = await waitFor(kitOverlay, function (msg) { return msg.type === 'presence'; });
+    const ids = (presence.users || []).map(function (user) { return user.id; }).sort();
+    assert.deepEqual(ids, [kit.userId, lee.userId].sort());
+  });
+
   test('an overlay removes its own account\'s pet, but not a friend\'s', async function () {
     const dan = await personWithPet('dan_safe', 'dan-room');
     const fay = await personWithPet('fay_safe', 'dan-room');
@@ -200,5 +209,40 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
 
     danOverlay.send({ type: 'remove', id: dan.userId });
     await waitFor(fay.win, function (msg) { return msg.type === 'remove' && msg.id === dan.userId; });
+  });
+
+  // The chat box floats over other apps, so a line must not pass for something else.
+  test('a chat line and a pet name lose characters that reverse or hide text', async function () {
+    const gus = await personWithPet('gus_safe', 'gus-room');
+    const hal = await personWithPet('hal_safe', 'gus-room');
+    gus.win.send({ type: 'pet', shape: 'cat', name: 'Sys‮tem', text: 'pay​pal ⁦login⁩' });
+    const line = await waitFor(hal.win, function (msg) { return msg.type === 'send' && msg.userId === gus.userId; });
+    assert.equal(line.text, 'paypal login');
+    assert.equal(line.pet && line.pet.name, 'System');
+  });
+
+  test('picking a new animal does not send the last line to the room again', async function () {
+    const max = await personWithPet('max_safe', 'max-room');
+    const ned = await personWithPet('ned_safe', 'max-room');
+    max.win.send({ type: 'pet', shape: 'cat', text: 'hello all' });
+    await waitFor(ned.win, function (msg) { return msg.type === 'pet' && msg.text === 'hello all'; });
+    ned.win.inbox.length = 0;
+
+    max.win.send({ type: 'pet', shape: 'dog' });
+    const changed = await waitFor(ned.win, function (msg) { return msg.type === 'pet' && msg.shape === 'dog'; });
+    assert.equal(changed.text, '');
+    await pause(100);
+    assert.equal(ned.win.inbox.some(function (msg) { return msg.text === 'hello all'; }), false);
+  });
+
+  test('a window that floods the chat is slowed down, and only it is told', async function () {
+    const ida = await personWithPet('ida_safe', 'ida-room');
+    const jon = await personWithPet('jon_safe', 'ida-room');
+    for (let i = 0; i < 8; i++) ida.win.send({ type: 'pet', shape: 'cat', text: 'spam ' + i });
+    await waitFor(ida.win, function (msg) { return msg.type === 'error' && /slow down/i.test(msg.text || ''); });
+    await pause(100);
+    const heard = jon.win.inbox.filter(function (msg) { return msg.type === 'send' && msg.userId === ida.userId; });
+    assert.equal(heard.length, 5);
+    assert.equal(jon.win.inbox.some(function (msg) { return msg.type === 'error'; }), false);
   });
 });
