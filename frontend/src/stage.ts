@@ -647,8 +647,7 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     if (homesMode) drawHomeMarkers();
 
     if (hidden) {
-      // Nothing is drawn, so no pet or bubble shows. An empty list also
-      // hides the room page's line box.
+      // Nothing is drawn, so no pet or bubble shows.
       setNote('Pets are hidden. Press H to show them.');
       if (opts.onFrame) opts.onFrame([]);
       return;
@@ -679,7 +678,7 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     } else if (!session.roomId) {
       setNote('Join a room, then pick a pet.');
     } else if (session.pets.length === 0) {
-      setNote('Pick a pet. It floats over the whole screen. The box under it is where you type.');
+      setNote('Pick a pet. It floats over the whole screen. Type messages in the chat box in the corner.');
     } else {
       setNote('Drag your pet anywhere. Click it to pick another hippo. Right-click it to hide it.');
     }
