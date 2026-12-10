@@ -399,33 +399,29 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
 
   // One pet per person. The id is the user id, so picking a different
   // animal replaces the old one instead of adding another.
-  const previous = room.pets.get(ws.userId);
   const stale: string[] = [];
   for (const [id, pet] of room.pets) {
     if (pet.userId === ws.userId && id !== ws.userId) stale.push(id);
   }
   for (let i = 0; i < stale.length; i++) room.pets.delete(stale[i]);
 
-  // The saved pet keeps the last line that was sent to the whole room,
-  // so a private line is not repeated to the next person who joins.
-  const publicText = text && !toId ? text : (previous ? previous.text : '');
+  // The saved pet keeps no line. It is what someone who joins later is sent, and a line
+  // in it would pop up on their screen as if it had just been said.
   const pet: StoredPet = {
     id: ws.userId,
     name: clip(msg.name, 20) || titleShape(shape),
     shape: shape,
     color: cleanColor(msg.color, SHAPES[shape]),
-    text: publicText,
-    status: publicText ? 'ready' : '',
+    text: '',
+    status: '',
     userId: ws.userId,
     userName: ws.userName || 'player',
     roomId: ws.roomId
   };
   room.pets.set(pet.id, pet);
-  // No new line: a new animal, or the pet coming back after a join or refresh. Send the
-  // pet without its last line, or every screen would show that line again as if it had
-  // just been said.
+  // No new line: a new animal, or the pet coming back after a join or refresh.
   if (!text) {
-    broadcast(world, ws.roomId, Object.assign({ type: 'pet' }, pet, { text: '', status: '' }));
+    broadcast(world, ws.roomId, Object.assign({ type: 'pet' }, pet));
     return;
   }
 

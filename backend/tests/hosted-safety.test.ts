@@ -235,6 +235,26 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
     assert.equal(ned.win.inbox.some(function (msg) { return msg.text === 'hello all'; }), false);
   });
 
+  test('coming back to a room does not show a line that was said before you left', async function () {
+    const pia = await personWithPet('pia_safe', 'pia-room');
+    const quin = await personWithPet('quin_safe', 'pia-room');
+    pia.win.send({ type: 'pet', shape: 'cat', text: 'see you later' });
+    await waitFor(quin.win, function (msg) { return msg.type === 'pet' && msg.text === 'see you later'; });
+
+    // Quin logs out, which closes the room socket, then signs back in to the same room.
+    quin.win.ws.close();
+    await waitFor(pia.win, function (msg) { return msg.type === 'user_left'; });
+    const back = await connect();
+    back.send({ type: 'join', token: quin.token, roomId: 'pia-room' });
+    const snap = await waitFor(back, function (msg) { return msg.type === 'snapshot'; });
+    const piaPet = (snap.pets || []).find(function (p) { return p.userId === pia.userId; });
+    assert.ok(piaPet, 'Pia\'s pet is still in the room');
+    assert.equal(piaPet.text, '');
+    await pause(100);
+    assert.equal(back.inbox.some(function (msg) { return msg.text === 'see you later'; }), false);
+    back.ws.close();
+  });
+
   test('a window that floods the chat is slowed down, and only it is told', async function () {
     const ida = await personWithPet('ida_safe', 'ida-room');
     const jon = await personWithPet('jon_safe', 'ida-room');
