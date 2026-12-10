@@ -28,7 +28,7 @@ import { openFirestoreStore } from '../backend/firestore-store.js';
 import type { Store } from '../backend/store.js';
 import { createAccount, checkLogin, createSession, accountForToken } from '../backend/accounts.js';
 import { checkBox, listBoxes, addBox, updateBox, removeBox, clearBoxes } from '../backend/boxes.js';
-import { checkHome, listHomes, setHome } from '../backend/homes.js';
+import { checkHome, listHomes, setHome, HOME_SLOTS } from '../backend/homes.js';
 import { advancePets, type RoundPet } from '../backend/planner/rounds.js';
 import { checkScreen, homeSlots, homesShortMessage, planRound, routesOf, RETRY_MS, syncPets, TICK_MS, type Screen } from '../backend/world.js';
 
@@ -192,6 +192,11 @@ async function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): 
     leave(world, ws);
     return;
   }
+  // Sign-out. The browser sends the token it still has, and the server deletes it.
+  if (msg.type === 'logout') {
+    await handleLogout(world, ws, msg);
+    return;
+  }
   // The browser tells the server who is signed in, so boxes load without a room.
   if (msg.type === 'account') {
     await handleAccount(world, ws, msg);
@@ -269,6 +274,21 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
   if (existing && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
     send(ws, { type: 'error', text: 'You are already in this room in another window.' });
     return;
+  }
+
+  // A room holds one person per home slot. Overlay windows are the same person,
+  // so they do not take a seat. Someone already in the room can still rejoin.
+  if (!existing) {
+    let people = 0;
+    if (before) {
+      for (const member of before.members.values()) {
+        if (member.role === 'client') people++;
+      }
+    }
+    if (people >= HOME_SLOTS) {
+      send(ws, { type: 'error', text: 'This room is full (' + HOME_SLOTS + ' people).' });
+      return;
+    }
   }
 
   if (ws.roomId && ws.roomId !== roomId) leave(world, ws);
@@ -435,8 +455,15 @@ function handleRemove(world: World, ws: PersonSocket, msg: RoomMessage): void {
   }
 }
 
-// Box changes from a browser window. Only signed-in windows can change boxes,
-// and every window of that account hears about the change.
+// Throws away the sign-in token this window sent. The page then forgets it too.
+// We look the token up first, because a deleted token no longer names an account.
+async function handleLogout(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
+  const token = String(msg.token || '');
+  const account = await accountForToken(world.store, token);
+  if (account) await world.store.deleteSession(token);
+  send(ws, { type: 'signed-out' });
+}
+
 // Ties this window to a signed-in person, whether or not it is in a room.
 // Boxes belong to the person, so this is all it takes to see and draw them.
 // An empty token signs the window out of the account.
@@ -475,6 +502,8 @@ async function handleHome(world: World, ws: PersonSocket, msg: RoomMessage): Pro
   await sendHomesToAccount(world, accountId);
 }
 
+// Box changes from a browser window. Only signed-in windows can change boxes,
+// and every window of that account hears about the change.
 async function handleBox(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   // A signed-in overlay (desktop edit mode) saves the same way as the room page.
   if (!ws.accountId) return;

@@ -97,6 +97,12 @@ export function openFirestoreStore(): Store {
       return { accountId: data.accountId, createdAt: data.createdAt };
     },
 
+    // Sign-out removes the token document. A bad id is ignored, same as a lookup.
+    async deleteSession(token) {
+      if (!SAFE_ID.test(token)) return;
+      await sessions.doc(token).delete();
+    },
+
     async listBoxes(accountId) {
       const snap = await boxesOf(accountId).orderBy('createdAt').get();
       return snap.docs.map(function (doc) {

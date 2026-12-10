@@ -47,6 +47,11 @@ export function openMemoryStore(): Store {
       return sessions.get(token) || null;
     },
 
+    // Sign-out removes the token. A later check then finds nothing.
+    async deleteSession(token) {
+      sessions.delete(token);
+    },
+
     async listBoxes(accountId) {
       return boxList(accountId).map(function (box) {
         return { id: box.id, x: box.x, y: box.y, w: box.w, h: box.h };

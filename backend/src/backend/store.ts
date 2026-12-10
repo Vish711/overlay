@@ -22,6 +22,8 @@ export interface Store {
 
   insertSession(token: string, accountId: string, createdAt: number): Promise<void>;
   findSession(token: string): Promise<{ accountId: string; createdAt: number } | null>;
+  // Forgets a sign-in token. Sign-out calls this, so a copied token stops working.
+  deleteSession(token: string): Promise<void>;
 
   listBoxes(accountId: string): Promise<StoredBox[]>;
   insertBox(accountId: string, box: StoredBox): Promise<void>;

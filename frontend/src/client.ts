@@ -363,8 +363,10 @@ function showAccount(): void {
 logInBtn.addEventListener('click', function () { sendAccount('/api/login'); });
 signUpBtn.addEventListener('click', function () { sendAccount('/api/signup'); });
 signOutBtn.addEventListener('click', function () {
-  // Leave the room first, then forget the account in this browser.
+  // Leave the room first. Then throw this sign-in token away on the server,
+  // while this page still has it. An empty token only unties this window.
   if (inRoom()) leaveBtn.click();
+  if (myToken) sendJson({ type: 'logout', token: myToken });
   sendJson({ type: 'account', token: '' });
   myToken = '';
   myId = 'user-' + Math.random().toString(36).slice(2, 8);
