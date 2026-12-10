@@ -8,6 +8,19 @@ interface OverlayApp {
   toggleOverlay: () => Promise<boolean>;
   setEditMode: (mode: 'draw' | 'homes' | 'off') => void;
   onEditMode: (callback: (mode: 'draw' | 'homes' | 'off') => void) => void;
+
+  // Overlay window: the chat box. The app lets the overlay take the keyboard only while
+  // the pointer is on the chat box's area, which the overlay reports here.
+  setChatArea: (area: { x: number; y: number; w: number; h: number } | null) => void;
+  requestKeyboard: () => Promise<boolean>;
+  releaseKeyboard: () => void;
+  // A line typed in the overlay's chat box. The app hands it to the room window.
+  sendChat: (text: string, to: string) => void;
+  onChatNote: (callback: (text: string) => void) => void;
+
+  // Room window: lines from the overlay's chat box, and notes to show there.
+  onChatSend: (callback: (text: string, to: string) => void) => void;
+  chatNote: (text: string) => void;
 }
 
 declare global {

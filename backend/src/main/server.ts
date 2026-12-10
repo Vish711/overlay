@@ -23,6 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../../../shared/actions.js';
+import { allowLine, cleanChatText } from '../../../shared/chat.js';
 import type { PetNote, RoomMessage } from '../../../shared/types.js';
 import { openFirestoreStore } from '../backend/firestore-store.js';
 import type { Store } from '../backend/store.js';
@@ -78,6 +79,8 @@ interface PersonSocket extends WebSocket {
   roundGen?: number;   // bumped when rounds stop, so a round still in progress can tell it is stale
   // The last home warning sent to this window, so it isn't repeated every round.
   homeAlert?: string;
+  // When this window's recent chat lines were sent, for the flood limit.
+  lineTimes?: number[];
 }
 
 interface Member {
@@ -256,6 +259,7 @@ async function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): Pr
   if (ws.accountId) startRounds(world, ws);
   send(ws, { type: 'watching', roomId: roomId });
   sendSnapshot(world, ws);
+  sendPresence(world, ws);
 }
 
 async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
@@ -342,6 +346,7 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
   const text = clip(msg.text, 80);
   const room = world.rooms.get(ws.roomId);
   if (!room) return;
+  if (text && !allowChatLine(ws)) return;
 
   // A line can name one person. Anyone else in the room does not receive it.
   const toId = cleanId(msg.to);
@@ -383,8 +388,11 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
     roomId: ws.roomId
   };
   room.pets.set(pet.id, pet);
+  // No new line: a new animal, or the pet coming back after a join or refresh. Send the
+  // pet without its last line, or every screen would show that line again as if it had
+  // just been said.
   if (!text) {
-    broadcast(world, ws.roomId, Object.assign({ type: 'pet' }, pet));
+    broadcast(world, ws.roomId, Object.assign({ type: 'pet' }, pet, { text: '', status: '' }));
     return;
   }
 
@@ -422,6 +430,7 @@ function handleChat(world: World, ws: PersonSocket, msg: RoomMessage): void {
   if (!ws.roomId || !ws.userId || !world.rooms.has(ws.roomId)) return;
   const text = clip(msg.text, 200);
   if (!text) return;
+  if (!allowChatLine(ws)) return;
   broadcast(world, ws.roomId, {
     type: 'send',
     text: text,
@@ -721,6 +730,7 @@ function attachOverlays(world: World, person: PersonSocket, roomId: string): voi
     moveOverlay(world, ows, roomId);
     send(ows, { type: 'watching', roomId: roomId });
     sendSnapshot(world, ows);
+    sendPresence(world, ows);
   }
 }
 
@@ -852,15 +862,27 @@ function broadcast(world: World, roomId: string, event: RoomMessage, exceptWs?: 
   }
 }
 
-function broadcastPresence(world: World, roomId: string): void {
-  const room = world.rooms.get(roomId);
-  if (!room) return;
+function presenceOf(room: Room): RoomMessage {
   const users: Array<{ id: string; name: string }> = [];
   for (const member of room.members.values()) {
     if (member.role === 'overlay') continue;
     users.push({ id: member.id, name: member.name });
   }
-  broadcast(world, roomId, { type: 'presence', roomId: roomId, users: users });
+  return { type: 'presence', roomId: room.id, users: users };
+}
+
+function broadcastPresence(world: World, roomId: string): void {
+  const room = world.rooms.get(roomId);
+  if (!room) return;
+  broadcast(world, roomId, presenceOf(room));
+}
+
+// Who is in the room now, for one window that has just started watching it (an
+// overlay's chat box needs the list to offer private messages).
+function sendPresence(world: World, ws: PersonSocket): void {
+  if (!ws.roomId) return;
+  const room = world.rooms.get(ws.roomId);
+  if (room) send(ws, presenceOf(room));
 }
 
 function sendSnapshot(world: World, ws: PersonSocket): void {
@@ -919,8 +941,20 @@ function cleanColor(value: string | undefined, fallback: string): string {
   return fallback;
 }
 
+// Every line and name a person sends goes through here. It drops characters that could
+// disguise a message (reversed text, hidden spaces), because the chat box sits on top of
+// other apps on the desktop.
 function clip(value: string | undefined, max: number): string {
-  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+  return cleanChatText(value, max);
+}
+
+// The chat box is on top of everyone's screen, so one window may not fill it. Lines over
+// the limit are dropped, and only the sender is told.
+function allowChatLine(ws: PersonSocket): boolean {
+  if (!ws.lineTimes) ws.lineTimes = [];
+  if (allowLine(ws.lineTimes, Date.now())) return true;
+  send(ws, { type: 'error', text: 'Slow down. Wait a few seconds before you send more.' });
+  return false;
 }
 
 function titleShape(shape: string): string {
