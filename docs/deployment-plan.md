@@ -6,7 +6,7 @@ How Overlay's room server is hosted so people on different networks can share ro
 
 | Part | Where | Notes |
 |---|---|---|
-| Room server (pages, sign-in API, WebSockets) | Fly.io, one machine, region `bos` | `Dockerfile` and `fly.toml` at the repo root |
+| Room server (pages, sign-in API, WebSockets) | Fly.io, one machine, region `ewr` | `Dockerfile` and `fly.toml` at the repo root |
 | Accounts, sessions, boxes, homes | Google Firestore | Already in use; unchanged |
 | Website | Served by the room server | `https://overlay-pets.fly.dev` |
 | Desktop app (Electron) | Each user's computer | Loads the hosted server by default (`HOSTED_URL` in `desktop/main.ts`) |
@@ -18,7 +18,7 @@ How Overlay's room server is hosted so people on different networks can share ro
 | Environment | How to run | Server URL |
 |---|---|---|
 | Local | `make run`, or `OVERLAY_SERVER_URL=local make run-desktop` | `http://localhost:55556` |
-| Production | `fly deploy` | `https://overlay-pets.fly.dev` |
+| Production | Push to `main` | `https://overlay-pets.fly.dev` |
 
 There's no staging environment. If one is needed, create a second Fly app (for example `overlay-pets-staging`) from the same `fly.toml` with `fly deploy -a overlay-pets-staging`.
 
@@ -31,7 +31,9 @@ There's no staging environment. If one is needed, create a second Fly app (for e
 ## CI/CD
 
 - CI runs `make test` and `docker build` on every push and pull request.
-- Deploys are manual (`fly deploy`) for now. To deploy automatically from `main`, add a `FLY_API_TOKEN` repository secret (`fly tokens create deploy`) and a job that runs `flyctl deploy --remote-only`. The repo owner has to add that secret.
+- Every push to `main` deploys to Fly.io once those pass (the `deploy` job in `.github/workflows/ci.yml`). A deploy restarts the server, which empties every room.
+- It needs a `FLY_API_TOKEN` repository secret. Someone with access to the Fly app makes a token that can only deploy this app: `fly tokens create deploy -a overlay-pets | gh secret set FLY_API_TOKEN -R Vish711/overlay`.
+- Running `fly deploy --ha=false` by hand still works.
 
 ## Secrets and environment variables
 

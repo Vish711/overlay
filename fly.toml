@@ -6,7 +6,7 @@
 # After the first deploy, run `fly scale count 1`.
 
 app = "overlay-pets"            # must be unique on Fly; keep HOSTED_URL in desktop/main.ts in step
-primary_region = "bos"           # Boston, near Brown
+primary_region = "ewr"           # Newark, where the machine runs
 
 [build]
   dockerfile = "Dockerfile"
