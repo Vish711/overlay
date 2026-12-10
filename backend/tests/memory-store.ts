@@ -47,6 +47,15 @@ export function openMemoryStore(): Store {
       return sessions.get(token) || null;
     },
 
+    // A new sign-in forgets the older ones for this account.
+    async deleteSessionsFor(accountId) {
+      const gone: string[] = [];
+      sessions.forEach(function (row, token) {
+        if (row.accountId === accountId) gone.push(token);
+      });
+      for (let i = 0; i < gone.length; i++) sessions.delete(gone[i]);
+    },
+
     // Sign-out removes the token. A later check then finds nothing.
     async deleteSession(token) {
       sessions.delete(token);

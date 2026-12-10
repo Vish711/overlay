@@ -625,9 +625,14 @@ function onMessage(msg: RoomMessage): void {
     showNote(msg.user.name + ' left.');
   }
   if (msg.type === 'error') showNote(socketNotice('error', msg.text));
-  // The server deleted the token. Clear this page too, unless a newer sign-in already happened.
+  // The server deleted this token. Clear the page when it still holds that token.
+  // A newer sign-in on this page has a different token, so it stays signed in.
   if (msg.type === 'signed-out') {
-    if (expectSignedOut || !myToken) finishSignOut();
+    if (msg.token && myToken && msg.token !== myToken) {
+      expectSignedOut = false;
+      return;
+    }
+    if (expectSignedOut || !myToken || (msg.token && msg.token === myToken)) finishSignOut();
     expectSignedOut = false;
   }
   // The server's list of this account's boxes, sent on join and after every change.

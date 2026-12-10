@@ -236,6 +236,42 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     extraWin.close();
   });
 
+  // Logging in again replaces the token. A window still holding the old one is signed out,
+  // and a line from it does not reach the room. The new token still joins.
+  test('a new sign-in stops a copied token', async function () {
+    const ada = await signUp('ada_token');
+    const bea = await signUp('bea_token');
+    const adaWin = await connect();
+    adaWin.send(joinMsg(ada.token, ''));
+    const opened = await waitFor(adaWin, 'joined');
+    const beaWin = await connect();
+    beaWin.send(joinMsg(bea.token, opened.roomId || ''));
+    await waitFor(beaWin, 'joined');
+
+    const again = await post('/api/login', { username: 'ada_token', password: 'secret pass' });
+    assert.equal(again.status, 200);
+    const kicked = await waitFor(adaWin, 'signed-out');
+    assert.equal(kicked.token, ada.token);
+
+    adaWin.send(JSON.stringify({ type: 'pet', shape: 'cat', text: 'still me' }));
+    await new Promise(function (resolve) { setTimeout(resolve, 80); });
+    assert.equal(beaWin.inbox.some(function (msg) { return msg.text === 'still me'; }), false);
+
+    adaWin.send(joinMsg(ada.token, opened.roomId || ''));
+    const refused = await waitFor(adaWin, 'error');
+    assert.equal(refused.text, 'Sign in before you join a room.');
+
+    const before = adaWin.inbox.length;
+    adaWin.send(joinMsg(again.data.token || '', opened.roomId || ''));
+    const back = await waitFor(adaWin, function (msg) {
+      return msg.type === 'joined' && adaWin.inbox.indexOf(msg) >= before;
+    });
+    assert.equal(back.roomId, opened.roomId);
+    await stillUp();
+    adaWin.close();
+    beaWin.close();
+  });
+
   // After sign-out the same token is refused, the same as if they never signed in.
   test('signing out makes the old token useless', async function () {
     const who = await signUp('logout_user');

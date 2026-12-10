@@ -124,6 +124,8 @@ interface PersonSocket extends WebSocket {
   userName: string | null;
   // The account this window signed in with. Null for a window that has not signed in.
   accountId: string | null;
+  // The sign-in token this window sent. A new sign-in forgets it.
+  token?: string;
   ip: string;
   joinedAt: number;
   // The window's size in pixels, sent on sign-in. The round planner needs it.
@@ -270,6 +272,11 @@ async function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): 
     await handleAccount(world, ws, msg);
     return;
   }
+  // A copied token dies when they sign in again. A window still holding it is told,
+  // and it leaves the room. The next message also checks, in case this one was already queued.
+  if (msg.type === 'home-set' || msg.type === 'box-add' || msg.type === 'box-update' || msg.type === 'box-remove' || msg.type === 'box-clear' || msg.type === 'pet' || msg.type === 'send' || msg.type === 'remove') {
+    if (!(await signInStillThere(world, ws))) return;
+  }
   if (msg.type === 'home-set') {
     await handleHome(world, ws, msg);
     return;
@@ -301,6 +308,7 @@ async function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): Pr
   // An overlay that sends a sign-in token also gets that account's boxes.
   const account = await accountForToken(world.store, String(msg.token || ''));
   if (account) {
+    ws.token = String(msg.token || '');
     setAccount(world, ws, account.id);
     await sendBoxes(world, ws);
     await sendHomes(world, ws);
@@ -385,6 +393,7 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
   ws.role = 'client';
   ws.joinedAt = Date.now();
   ws.userName = account.username;
+  ws.token = String(msg.token || '');
   setAccount(world, ws, account.id);
 
   const room = ensureRoom(world, roomId);
@@ -571,8 +580,13 @@ function handleRemove(world: World, ws: PersonSocket, msg: RoomMessage): void {
 async function handleLogout(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   const token = String(msg.token || '');
   const account = await accountForToken(world.store, token);
-  if (account) await world.store.deleteSession(token);
-  send(ws, { type: 'signed-out' });
+  if (account) {
+    await world.store.deleteSession(token);
+    // Every window that joined with this sign-in, including a copy, is told.
+    dropAccount(world, account.id);
+  }
+  // This window may not have joined a room, so it still needs the same answer.
+  send(ws, { type: 'signed-out', token: token });
 }
 
 // Ties this window to a signed-in person, whether or not it is in a room.
@@ -582,6 +596,7 @@ async function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): 
   const token = String(msg.token || '');
   if (!token) {
     stopRounds(ws);
+    ws.token = '';
     untrackSocket(world, ws);
     return;
   }
@@ -590,6 +605,7 @@ async function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): 
     send(ws, { type: 'error', text: 'Sign in again.' });
     return;
   }
+  ws.token = token;
   setAccount(world, ws, account.id);
   await sendBoxes(world, ws);
   await sendHomes(world, ws);
@@ -653,6 +669,34 @@ function setAccount(world: World, ws: PersonSocket, accountId: string): void {
     world.accountSockets.set(accountId, sockets);
   }
   sockets.add(ws);
+}
+
+// The token this window signed in with is gone. Tell it, and take it out of the room.
+// The page clears itself only when it still has this same token.
+function dropSocket(world: World, ws: PersonSocket): void {
+  const token = ws.token || '';
+  if (ws.role === 'overlay') send(ws, { type: 'watching', roomId: null });
+  send(ws, { type: 'signed-out', token: token });
+  leave(world, ws);
+  untrackSocket(world, ws);
+  ws.token = '';
+}
+
+// Every open window for this account. A new sign-in and a sign-out both call this.
+function dropAccount(world: World, accountId: string): void {
+  const sockets = world.accountSockets.get(accountId);
+  if (!sockets) return;
+  const list = Array.from(sockets);
+  for (let i = 0; i < list.length; i++) dropSocket(world, list[i]);
+}
+
+// A window may keep talking only while its token is still the current sign-in.
+async function signInStillThere(world: World, ws: PersonSocket): Promise<boolean> {
+  if (!ws.accountId) return true;
+  const account = await accountForToken(world.store, ws.token || '');
+  if (account && account.id === ws.accountId) return true;
+  dropSocket(world, ws);
+  return false;
 }
 
 function untrackSocket(world: World, ws: PersonSocket): void {
@@ -828,7 +872,9 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, w
       }
       const account = await createAccount(world.store, username, password);
       if (world.limitSignups) noteSignup(ip);
-      sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
+      const token = await createSession(world.store, account.id);
+      dropAccount(world, account.id);
+      sendJson(res, 200, { token: token, userId: account.id, username: account.username });
       return;
     }
     // Five wrong passwords pause this username. The next try is refused for a minute.
@@ -844,7 +890,10 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, w
       return;
     }
     clearLoginFailures(username);
-    sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
+    // The new token replaces the old one. A window still holding the old one is signed out.
+    const token = await createSession(world.store, account.id);
+    dropAccount(world, account.id);
+    sendJson(res, 200, { token: token, userId: account.id, username: account.username });
   } catch (err) {
     sendJson(res, 400, { error: (err as Error).message });
   }

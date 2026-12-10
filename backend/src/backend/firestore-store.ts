@@ -97,6 +97,12 @@ export function openFirestoreStore(): Store {
       return { accountId: data.accountId, createdAt: data.createdAt };
     },
 
+    // A new sign-in forgets the older ones for this account.
+    async deleteSessionsFor(accountId) {
+      const snap = await sessions.where('accountId', '==', accountId).get();
+      for (let i = 0; i < snap.docs.length; i++) await snap.docs[i].ref.delete();
+    },
+
     // Sign-out removes the token document. A bad id is ignored, same as a lookup.
     async deleteSession(token) {
       if (!SAFE_ID.test(token)) return;
