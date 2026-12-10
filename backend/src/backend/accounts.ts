@@ -5,6 +5,7 @@
 // and compares the two hashes.
 
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { MAX_PASSWORD, passwordError } from '../../../shared/limits.js';
 import type { Store } from './store.js';
 
 export interface Account {
@@ -13,7 +14,6 @@ export interface Account {
 }
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,20}$/;
-const MIN_PASSWORD = 8;
 
 // A sign-in token stops working after 30 days, and the person signs in again.
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -38,9 +38,8 @@ export async function createAccount(store: Store, username: string, password: st
   if (!USERNAME_PATTERN.test(username)) {
     throw new Error('Usernames are 3 to 20 letters, numbers, or underscores.');
   }
-  if (password.length < MIN_PASSWORD) {
-    throw new Error('Passwords need at least ' + MIN_PASSWORD + ' characters.');
-  }
+  const lengthProblem = passwordError(password);
+  if (lengthProblem) throw new Error(lengthProblem);
   // The password cannot be the username. Capitals do not make them different.
   if (password.toLowerCase() === username.toLowerCase()) {
     throw new Error('The password cannot be the username.');
@@ -64,6 +63,11 @@ export async function createAccount(store: Store, username: string, password: st
 
 // Checks the username and password. Returns the account, or null if either is wrong.
 export async function checkLogin(store: Store, username: string, password: string): Promise<Account | null> {
+  // Refuse a huge password before hashing, so it cannot slow the server down.
+  // A short one still falls through and is just a wrong password.
+  if (password.length > MAX_PASSWORD) {
+    throw new Error(passwordError(password) || 'Passwords can be at most ' + MAX_PASSWORD + ' characters.');
+  }
   const row = await store.findAccountByName(username);
   if (!row) {
     await hashPassword(password, DUMMY_SALT);

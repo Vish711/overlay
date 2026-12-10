@@ -20,6 +20,13 @@ test('a full room and a bad sign-in keep the server sentence', function () {
   assert.equal(socketNotice('error', 'Sign in before you join a room.'), 'Sign in before you join a room.');
 });
 
+test('a long password, a full server, and a short room id keep their sentences', function () {
+  assert.equal(accountFailureText(400, 'Passwords can be at most 72 characters.'), 'Passwords can be at most 72 characters.');
+  assert.equal(accountFailureText(429, 'Try again in a minute.'), 'Try again in a minute.');
+  assert.equal(socketNotice('error', 'Too many rooms are open right now.'), 'Too many rooms are open right now.');
+  assert.equal(socketNotice('error', 'Room ids are 4 to 32 letters, numbers, and dashes.'), 'Room ids are 4 to 32 letters, numbers, and dashes.');
+});
+
 test('signing out and a blank error still get a sentence', function () {
   assert.equal(socketNotice('signed-out', ''), 'You signed out.');
   assert.equal(accountFailureText(400, ''), 'Something went wrong.');

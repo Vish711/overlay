@@ -23,6 +23,7 @@ test('bad usernames and short passwords are refused', async function () {
   await assert.rejects(createAccount(db, 'ab', 'long enough'), /3 to 20/);
   await assert.rejects(createAccount(db, 'has space', 'long enough'), /3 to 20/);
   await assert.rejects(createAccount(db, 'okname', 'short'), /8 characters/);
+  await assert.rejects(createAccount(db, 'okname', 'x'.repeat(73)), /72 characters/);
 });
 
 test('login works with the right password and fails with a wrong one', async function () {

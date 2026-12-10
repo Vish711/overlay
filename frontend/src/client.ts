@@ -19,6 +19,7 @@ import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
 import type { Animal } from '../../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import { serverPageUrl, socketUrl } from '../../shared/server-url.js';
+import { passwordError, roomIdError } from '../../shared/limits.js';
 import { accountFailureText, socketNotice } from '../../shared/security-notes.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
 
@@ -338,6 +339,13 @@ async function sendAccount(path: string): Promise<void> {
     accountNote.textContent = 'Type a username and password.';
     return;
   }
+  // Too short or too long: say so here, and do not send it. A signed-in person stays signed in.
+  const lengthProblem = passwordError(password);
+  if (lengthProblem) {
+    accountNote.textContent = lengthProblem;
+    showNote(lengthProblem);
+    return;
+  }
   try {
     const res = await fetch(path, {
       method: 'POST',
@@ -612,8 +620,10 @@ function onMessage(msg: RoomMessage): void {
 
 joinBtn.addEventListener('click', function () {
   const typed = roomInput.value.trim();
-  if (typed && !/^[a-zA-Z0-9-]{1,32}$/.test(typed)) {
-    showNote('Room ids use letters, numbers, and dashes.');
+  // A bad room id is shown here, and this window stays in the room it already joined.
+  const idProblem = roomIdError(typed);
+  if (idProblem) {
+    showNote(idProblem);
     return;
   }
   sendJoin(typed);

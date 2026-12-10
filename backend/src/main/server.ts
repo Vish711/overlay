@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../../../shared/actions.js';
 import { allowLine, cleanChatText } from '../../../shared/chat.js';
+import { addOneTry, MAX_ROOMS, roomIdError, tooManyRooms, waitMessage } from '../../../shared/limits.js';
 import type { PetNote, RoomMessage } from '../../../shared/types.js';
 import { openFirestoreStore } from '../backend/firestore-store.js';
 import type { Store } from '../backend/store.js';
@@ -42,6 +43,12 @@ const MAX_MESSAGE_BYTES = 16 * 1024;
 const LOGIN_FAILS = 5;
 const LOGIN_PAUSE_MS = 60 * 1000;
 const loginFails = new Map<string, { count: number; until: number }>();
+
+// Five new accounts from one address pause the next sign-up, same as a bad login.
+// The count lives in memory, so a restart clears it.
+const signups = new Map<string, { count: number; until: number }>();
+
+export { MAX_ROOMS };
 
 // A message when this username is paused, or null when a try is allowed.
 function loginPause(username: string): string | null {
@@ -66,6 +73,21 @@ function noteLoginFailure(username: string): void {
 
 function clearLoginFailures(username: string): void {
   loginFails.delete(username.toLowerCase());
+}
+
+// A message when this address is paused, or null when a sign-up is allowed.
+function signupPause(ip: string): string | null {
+  const row = signups.get(ip);
+  if (!row) return null;
+  return waitMessage(row.until, Date.now());
+}
+
+// Counts a new account from this address. The fifth one starts the pause.
+function noteSignup(ip: string): void {
+  const row = signups.get(ip);
+  const stillCounting = row && (row.until === 0 || row.until > Date.now());
+  const count = stillCounting ? row.count : 0;
+  signups.set(ip, addOneTry(count, Date.now(), LOGIN_PAUSE_MS));
 }
 
 // The port to listen on: PORT from the environment if set (a host may choose it), else 55556.
@@ -139,6 +161,8 @@ interface World {
   accountSockets: Map<string, Set<PersonSocket>>;
   // Whether an overlay that has not signed in may pair with a room window by IP address.
   pairByIp: boolean;
+  // When true, five sign-ups from one address pause the next one.
+  limitSignups: boolean;
 }
 
 export interface OverlayApp {
@@ -149,13 +173,15 @@ export interface OverlayApp {
 
 // Tests pass their own store (see tests/memory-store.ts), so they never reach Firestore.
 // pairByIp defaults to on, except on Fly.io (FLY_APP_NAME is set there).
-export function createOverlayServer(options?: { store?: Store; pairByIp?: boolean }): OverlayApp {
+export function createOverlayServer(options?: { store?: Store; pairByIp?: boolean; limitSignups?: boolean }): OverlayApp {
   const world: World = {
     rooms: new Map(),
     overlays: new Set(),
     store: options && options.store ? options.store : openFirestoreStore(),
     accountSockets: new Map(),
-    pairByIp: options && options.pairByIp !== undefined ? options.pairByIp : !onFly()
+    pairByIp: options && options.pairByIp !== undefined ? options.pairByIp : !onFly(),
+    // On for the hosted app. A test turns it on for its own server.
+    limitSignups: options && options.limitSignups !== undefined ? options.limitSignups : onFly()
   };
 
   const server = http.createServer(function (req, res) {
@@ -299,7 +325,15 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
     send(ws, { type: 'error', text: 'Sign in before you join a room.' });
     return;
   }
-  const roomId = cleanRoomId(msg.roomId) || ('room-' + shortId());
+  // A typed room id has to be long enough to guess. A blank one lets the server pick.
+  // Say no before leaving the room they are already in.
+  const typed = String(msg.roomId || '').trim();
+  const idProblem = roomIdError(typed);
+  if (idProblem) {
+    send(ws, { type: 'error', text: idProblem });
+    return;
+  }
+  const roomId = typed || ('room-' + shortId());
 
   // One account, one window per room. A window that closed without saying
   // goodbye has already left the room, so the new window replaces it.
@@ -323,6 +357,14 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
       send(ws, { type: 'error', text: 'This room is full (' + HOME_SLOTS + ' people).' });
       return;
     }
+  }
+
+  // A brand new room, and the server already has as many as it keeps.
+  // Say no before leaving the room they are already in.
+  const roomProblem = tooManyRooms(world.rooms.size, !before);
+  if (roomProblem) {
+    send(ws, { type: 'error', text: roomProblem });
+    return;
   }
 
   if (ws.roomId && ws.roomId !== roomId) leave(world, ws);
@@ -719,7 +761,17 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, w
   const password = typeof body.password === 'string' ? body.password : '';
   try {
     if (url === '/api/signup') {
+      // On the hosted app, five new accounts from one address pause the next one.
+      const ip = normalizeIp(clientAddress(req));
+      if (world.limitSignups) {
+        const paused = signupPause(ip);
+        if (paused) {
+          sendJson(res, 429, { error: paused });
+          return;
+        }
+      }
       const account = await createAccount(world.store, username, password);
+      if (world.limitSignups) noteSignup(ip);
       sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
       return;
     }
@@ -976,8 +1028,7 @@ export function normalizeIp(address: string | undefined): string {
 
 function cleanRoomId(value: string | null | undefined): string {
   const text = String(value || '').trim();
-  if (!text) return '';
-  if (!/^[a-zA-Z0-9-]{1,32}$/.test(text)) return '';
+  if (!text || roomIdError(text)) return '';
   return text;
 }
 
