@@ -111,6 +111,26 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     });
   });
 
+  // The password and the username are the same word, so sign-up is refused.
+  // Capitals do not make them different. This calls the in-memory store directly.
+  test('a password cannot be the username', async function () {
+    const db = openMemoryStore();
+    await assert.rejects(createAccount(db, 'password1', 'password1'), /cannot be the username/);
+    await assert.rejects(createAccount(db, 'Password1', 'password1'), /cannot be the username/);
+  });
+
+  // Five wrong passwords are refused as wrong. The sixth is told to wait a minute.
+  test('five wrong passwords pause the next try', async function () {
+    await signUp('lock_user');
+    for (let i = 0; i < 5; i++) {
+      const wrong = await post('/api/login', { username: 'lock_user', password: 'not the password' });
+      assert.equal(wrong.status, 401);
+    }
+    const paused = await post('/api/login', { username: 'lock_user', password: 'secret pass' });
+    assert.equal(paused.status, 429);
+    assert.match(paused.data.error || '', /minute/);
+  });
+
   // Sign-out has to delete the saved token. A copy of it must not still sign in.
   // This one calls the in-memory store directly, so no database is involved.
   test('signing out deletes the token', async function () {

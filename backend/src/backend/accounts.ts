@@ -41,6 +41,10 @@ export async function createAccount(store: Store, username: string, password: st
   if (password.length < MIN_PASSWORD) {
     throw new Error('Passwords need at least ' + MIN_PASSWORD + ' characters.');
   }
+  // The password cannot be the username. Capitals do not make them different.
+  if (password.toLowerCase() === username.toLowerCase()) {
+    throw new Error('The password cannot be the username.');
+  }
   if (await store.findAccountByName(username)) throw new Error('That username is taken.');
 
   const id = randomUUID();

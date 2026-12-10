@@ -38,6 +38,36 @@ export const DEFAULT_PORT = 55556;
 // The largest WebSocket message a window may send, in bytes. Real ones are under 1 KB.
 const MAX_MESSAGE_BYTES = 16 * 1024;
 
+// Five wrong passwords pause that username. The count lives in memory, so a restart clears it.
+const LOGIN_FAILS = 5;
+const LOGIN_PAUSE_MS = 60 * 1000;
+const loginFails = new Map<string, { count: number; until: number }>();
+
+// A message when this username is paused, or null when a try is allowed.
+function loginPause(username: string): string | null {
+  const row = loginFails.get(username.toLowerCase());
+  if (!row || row.until <= Date.now()) return null;
+  return 'Try again in a minute.';
+}
+
+// Counts a wrong password. The fifth one starts the pause, so the next try is refused.
+function noteLoginFailure(username: string): void {
+  const key = username.toLowerCase();
+  if (!key) return;
+  const row = loginFails.get(key);
+  const stillCounting = row && (row.until === 0 || row.until > Date.now());
+  const count = (stillCounting ? row.count : 0) + 1;
+  if (count >= LOGIN_FAILS) {
+    loginFails.set(key, { count: count, until: Date.now() + LOGIN_PAUSE_MS });
+  } else {
+    loginFails.set(key, { count: count, until: 0 });
+  }
+}
+
+function clearLoginFailures(username: string): void {
+  loginFails.delete(username.toLowerCase());
+}
+
 // The port to listen on: PORT from the environment if set (a host may choose it), else 55556.
 export function serverPort(): number {
   const fromEnv = Number(process.env.PORT);
@@ -688,11 +718,19 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, w
       sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
       return;
     }
+    // Five wrong passwords pause this username. The next try is refused for a minute.
+    const paused = loginPause(username);
+    if (paused) {
+      sendJson(res, 429, { error: paused });
+      return;
+    }
     const account = await checkLogin(world.store, username, password);
     if (!account) {
+      noteLoginFailure(username);
       sendJson(res, 401, { error: 'Wrong username or password.' });
       return;
     }
+    clearLoginFailures(username);
     sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
   } catch (err) {
     sendJson(res, 400, { error: (err as Error).message });
