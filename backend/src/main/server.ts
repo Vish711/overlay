@@ -361,6 +361,9 @@ function leave(world: World, ws: PersonSocket): void {
   const roomId = ws.roomId;
   const role = ws.role;
   const user = { id: ws.userId || '', name: ws.userName || '' };
+  // This person's full-screen window is in the room too. Take it out first,
+  // so the pets leave their screen. Joining again puts that window back.
+  if (role !== 'overlay') detachOverlays(world, ws);
   removeMember(world, ws);
   if (role === 'overlay') return;
   if (!world.rooms.has(roomId)) return;
@@ -766,9 +769,22 @@ function attachOverlays(world: World, person: PersonSocket, roomId: string): voi
   for (const ows of world.overlays) {
     if (!overlayBelongsTo(world, ows, person)) continue;
     moveOverlay(world, ows, roomId);
+    // Leaving stopped this window's pets. Start them again now that it is back.
+    if (ows.accountId) startRounds(world, ows);
     send(ows, { type: 'watching', roomId: roomId });
     sendSnapshot(world, ows);
     sendPresence(world, ows);
+  }
+}
+
+// Takes this person's full-screen window out of the room.
+// That window clears its pets when it is told it is not watching a room.
+function detachOverlays(world: World, person: PersonSocket): void {
+  for (const ows of world.overlays) {
+    if (!overlayBelongsTo(world, ows, person)) continue;
+    stopRounds(ows);
+    removeMember(world, ows);
+    send(ows, { type: 'watching', roomId: null });
   }
 }
 

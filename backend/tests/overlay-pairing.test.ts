@@ -59,6 +59,17 @@ function pause(ms: number): Promise<void> {
   return new Promise(function (resolve) { setTimeout(resolve, ms); });
 }
 
+// Waits until the last room this overlay was told to watch is the one we expect.
+async function untilWatched(win: Win, roomId: string | null): Promise<void> {
+  const start = Date.now();
+  while (lastWatched(win) !== roomId) {
+    if (Date.now() - start > 1000) {
+      throw new Error('overlay is watching ' + String(lastWatched(win)));
+    }
+    await pause(15);
+  }
+}
+
 function watching(roomId: string | null): (msg: RoomMessage) => boolean {
   return function (msg) { return msg.type === 'watching' && msg.roomId === roomId; };
 }
@@ -183,6 +194,38 @@ describe('overlay pairing on a hosted server', { concurrency: 1 }, function () {
     assert.equal(eveOverlay.inbox.some(isLine), false);
 
     for (const win of [calWin, deeWin, eveWin, deeOverlay, eveOverlay]) win.close();
+  });
+
+  // Leave takes this person's overlay out, so pets leave their screen.
+  // The other person's overlay stays. Joining again puts the first one back.
+  test('leaving the room clears that overlay, and joining again brings it back', async function () {
+    const gia = await signUp('gia_pair');
+    const hop = await signUp('hop_pair');
+    const giaWin = await roomWindow(gia.token, 'stay-room');
+    const hopWin = await roomWindow(hop.token, 'stay-room');
+    const giaOverlay = await overlayWindow(gia.token);
+    const hopOverlay = await overlayWindow(hop.token);
+    await untilWatched(giaOverlay, 'stay-room');
+    await untilWatched(hopOverlay, 'stay-room');
+
+    giaWin.send({ type: 'leave' });
+    await untilWatched(giaOverlay, null);
+    await pause(150);
+    assert.equal(lastWatched(hopOverlay), 'stay-room');
+
+    hopWin.send({ type: 'pet', text: 'still here', name: 'Cat', shape: 'cat', color: '#ff6b6b' });
+    await waitFor(hopWin, function (msg) { return msg.type === 'pet' && msg.text === 'still here'; });
+    await waitFor(hopOverlay, function (msg) { return msg.type === 'pet' && msg.text === 'still here'; });
+    assert.equal(giaOverlay.inbox.some(function (msg) { return msg.type === 'pet' && msg.text === 'still here'; }), false);
+
+    giaWin.send({ type: 'join', token: gia.token, roomId: 'stay-room' });
+    await waitFor(giaWin, function (msg) { return msg.type === 'joined'; });
+    await untilWatched(giaOverlay, 'stay-room');
+
+    giaWin.send({ type: 'pet', text: 'back again', name: 'Cat', shape: 'cat', color: '#ff6b6b' });
+    await waitFor(giaOverlay, function (msg) { return msg.type === 'pet' && msg.text === 'back again'; });
+
+    for (const win of [giaWin, hopWin, giaOverlay, hopOverlay]) win.close();
   });
 
   test('an overlay that has not signed in watches nothing, even on a shared address', async function () {

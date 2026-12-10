@@ -1,4 +1,6 @@
-// Cybersecurity checks: a full room, and a sign-out that deletes the token.
+// Cybersecurity checks: a password that matches the username, a pause after
+// five wrong passwords, a full room, and a sign-out that deletes the token.
+// Each refusal answers with a sentence and leaves the server up.
 // The server here uses the in-memory store, so these tests never touch Firestore.
 
 import { describe, test, before, after } from 'node:test';
@@ -82,6 +84,21 @@ function post(urlPath: string, body: unknown): Promise<Reply> {
   });
 }
 
+function get(urlPath: string): Promise<{ status: number }> {
+  return new Promise(function (resolve, reject) {
+    const req = http.get({ hostname: '127.0.0.1', port: port, path: urlPath }, function (res) {
+      res.resume();
+      res.on('end', function () { resolve({ status: res.statusCode || 0 }); });
+    });
+    req.on('error', reject);
+  });
+}
+
+// A refused check must not take the server down. The page still has to load.
+async function stillUp(): Promise<void> {
+  assert.equal((await get('/info')).status, 200);
+}
+
 async function signUp(username: string): Promise<{ token: string; userId: string }> {
   const reply = await post('/api/signup', { username: username, password: 'secret pass' });
   assert.equal(reply.status, 200);
@@ -117,6 +134,12 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     const db = openMemoryStore();
     await assert.rejects(createAccount(db, 'password1', 'password1'), /cannot be the username/);
     await assert.rejects(createAccount(db, 'Password1', 'password1'), /cannot be the username/);
+    const reply = await post('/api/signup', { username: 'password1', password: 'password1' });
+    assert.equal(reply.status, 400);
+    assert.equal(reply.data.error, 'The password cannot be the username.');
+    const login = await post('/api/login', { username: 'password1', password: 'password1' });
+    assert.equal(login.status, 401);
+    await stillUp();
   });
 
   // Five wrong passwords are refused as wrong. The sixth is told to wait a minute.
@@ -128,7 +151,8 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     }
     const paused = await post('/api/login', { username: 'lock_user', password: 'secret pass' });
     assert.equal(paused.status, 429);
-    assert.match(paused.data.error || '', /minute/);
+    assert.equal(paused.data.error, 'Try again in a minute.');
+    await stillUp();
   });
 
   // Sign-out has to delete the saved token. A copy of it must not still sign in.
@@ -158,7 +182,8 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     const extraWin = await connect();
     extraWin.send(joinMsg(extra.token, room));
     const refused = await waitFor(extraWin, 'error');
-    assert.match(refused.text || '', /full/);
+    assert.equal(refused.text, 'This room is full (6 people).');
+    await stillUp();
     const present = await waitFor(windows[0], function (msg) {
       return msg.type === 'presence' && !!msg.users && msg.users.length === 6;
     });
@@ -175,7 +200,8 @@ describe('cybersecurity', { concurrency: 1 }, function () {
     await waitFor(win, 'signed-out');
     win.send(joinMsg(who.token, 'after-logout'));
     const refused = await waitFor(win, 'error');
-    assert.match(refused.text || '', /Sign in/);
+    assert.equal(refused.text, 'Sign in before you join a room.');
+    await stillUp();
     win.close();
   });
 });

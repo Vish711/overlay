@@ -107,6 +107,25 @@ test('come remembers who to walk toward', function () {
   assert.equal(session.pets[0].focusId, 'ann');
 });
 
+// The full-screen window is told it is watching no room, so its pets go away.
+test('watching no room clears the pets', function () {
+  const session = createSession();
+  session.roomId = 'a';
+  applyMessage(session, {
+    type: 'pet',
+    id: 'u:dog',
+    shape: 'dog',
+    text: 'woof',
+    userId: 'u',
+    userName: 'Bea',
+    name: 'Dog',
+    color: '#4ecdc4'
+  }, env(1000));
+  applyMessage(session, { type: 'watching', roomId: null }, env(1000));
+  assert.equal(session.roomId, null);
+  assert.equal(session.pets.length, 0);
+});
+
 test('switching rooms clears the pets', function () {
   const session = createSession();
   session.roomId = 'a';

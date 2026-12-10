@@ -19,6 +19,7 @@ import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
 import type { Animal } from '../../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import { serverPageUrl, socketUrl } from '../../shared/server-url.js';
+import { accountFailureText, socketNotice } from '../../shared/security-notes.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
 
 const pets = PETS;
@@ -64,6 +65,9 @@ let joinedRoom: string | null = remembered && remembered.roomId ? remembered.roo
 let myId = remembered && remembered.userId ? remembered.userId : ('user-' + Math.random().toString(36).slice(2, 8));
 // The sign-in token from the server. Joining a room needs it.
 let myToken = remembered && remembered.token ? remembered.token : '';
+// True after this window asked to sign out, until a new sign-in replaces it.
+// A late "signed-out" from the old try must not clear the new account.
+let expectSignedOut = false;
 let lanHint = '';
 let chosen = pets[0];
 // Who the next line goes to, when this window has no chat box of its own (the desktop
@@ -340,9 +344,17 @@ async function sendAccount(path: string): Promise<void> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: username, password: password })
     });
-    const data = (await res.json()) as { token?: string; userId?: string; username?: string; error?: string };
+    let data: { token?: string; userId?: string; username?: string; error?: string } = {};
+    try {
+      data = await res.json();
+    } catch (err) {
+      data = {};
+    }
     if (!res.ok || !data.token || !data.userId) {
-      accountNote.textContent = data.error || 'Something went wrong.';
+      // The room window and the desktop overlay both say why it was refused.
+      const text = accountFailureText(res.status, data.error);
+      accountNote.textContent = text;
+      showNote(text);
       return;
     }
     keepAccount(data.token, data.userId, data.username || username);
@@ -350,11 +362,13 @@ async function sendAccount(path: string): Promise<void> {
     accountNote.textContent = '';
   } catch (err) {
     accountNote.textContent = 'Could not reach the server.';
+    showNote('Could not reach the server.');
   }
 }
 
 // Remember the account in this browser, and show who is signed in.
 function keepAccount(token: string, userId: string, username: string): void {
+  expectSignedOut = false;
   myToken = token;
   myId = userId;
   updateState({ token: token, userId: userId, username: username });
@@ -370,20 +384,35 @@ function showAccount(): void {
   accountWho.textContent = state && state.username ? state.username : '';
 }
 
+// Forget the account on this page. The pets go away, and the note says you signed out.
+function finishSignOut(): void {
+  myToken = '';
+  myId = 'user-' + Math.random().toString(36).slice(2, 8);
+  joinedRoom = null;
+  stage.session.roomId = null;
+  stage.session.pets = [];
+  stage.setRound(null);
+  stage.setObstacles([]);
+  stage.setHomes([]);
+  updateState({ token: '', username: '', userId: '', roomId: '' });
+  describeRoom();
+  renderFriends([]);
+  showAccount();
+  showChatReady();
+  showNote(socketNotice('signed-out', ''));
+}
+
 logInBtn.addEventListener('click', function () { sendAccount('/api/login'); });
 signUpBtn.addEventListener('click', function () { sendAccount('/api/signup'); });
 signOutBtn.addEventListener('click', function () {
   // Leave the room first. Then throw this sign-in token away on the server,
   // while this page still has it. An empty token only unties this window.
+  // If the server cannot be reached, stay signed in so the token is not lost.
+  if (myToken && !sendJson({ type: 'logout', token: myToken })) return;
+  expectSignedOut = true;
   if (inRoom()) leaveBtn.click();
-  if (myToken) sendJson({ type: 'logout', token: myToken });
   sendJson({ type: 'account', token: '' });
-  myToken = '';
-  myId = 'user-' + Math.random().toString(36).slice(2, 8);
-  stage.setObstacles([]);
-  updateState({ token: '', username: '', userId: '' });
-  showAccount();
-  showChatReady();
+  finishSignOut();
 });
 showAccount();
 
@@ -567,7 +596,12 @@ function onMessage(msg: RoomMessage): void {
   if (msg.type === 'user_left' && msg.user) {
     showNote(msg.user.name + ' left.');
   }
-  if (msg.type === 'error') showNote(msg.text || 'Something went wrong.');
+  if (msg.type === 'error') showNote(socketNotice('error', msg.text));
+  // The server deleted the token. Clear this page too, unless a newer sign-in already happened.
+  if (msg.type === 'signed-out') {
+    if (expectSignedOut || !myToken) finishSignOut();
+    expectSignedOut = false;
+  }
   // The server's list of this account's boxes, sent on join and after every change.
   if (msg.type === 'boxes') stage.setObstacles(msg.boxes || []);
   // The server's saved homes for this account, sent on sign-in and after every change.
