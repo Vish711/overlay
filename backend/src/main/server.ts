@@ -23,7 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../../../shared/actions.js';
-import { allowLine, cleanChatText } from '../../../shared/chat.js';
+import { allowLine, cleanChatText, rememberLine, spamNote } from '../../../shared/chat.js';
 import { addOneTry, MAX_ROOMS, roomIdError, roomKey, tooManyRooms, waitMessage } from '../../../shared/limits.js';
 import { makeRoomId } from '../../../shared/room-id.js';
 import { pageHeaders } from '../../../shared/page-headers.js';
@@ -135,6 +135,8 @@ interface PersonSocket extends WebSocket {
   homeAlert?: string;
   // When this window's recent chat lines were sent, for the flood limit.
   lineTimes?: number[];
+  // The last two lines this window sent, for the spam check. Cleared on a new room.
+  recentLines?: string[];
 }
 
 interface Member {
@@ -387,6 +389,8 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
   }
   ws.userId = account.id;
   ws.roomId = roomId;
+  // A new room starts the spam check over, so an old line can be said again.
+  ws.recentLines = [];
   room.members.set(account.id, { ws: ws, id: account.id, name: account.username, role: 'client' });
 
   send(ws, { type: 'joined', roomId: roomId, userId: account.id, name: account.username });
@@ -403,6 +407,7 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
 
 function leave(world: World, ws: PersonSocket): void {
   stopRounds(ws);
+  ws.recentLines = [];
   if (!ws.roomId || !world.rooms.has(ws.roomId)) {
     ws.roomId = null;
     return;
@@ -428,6 +433,9 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
   const text = clip(msg.text, 80);
   const room = world.rooms.get(ws.roomId);
   if (!room) return;
+  // A repeated line, a mashed line, or two links is told only to the sender.
+  // They stay in the room, and the line is not counted toward the flood limit.
+  if (text && blockSpam(ws, text)) return;
   if (text && !allowChatLine(ws)) return;
 
   // A line can name one person. Anyone else in the room does not receive it.
@@ -474,6 +482,8 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
     return;
   }
 
+  if (!ws.recentLines) ws.recentLines = [];
+  rememberLine(ws.recentLines, text);
   const action = actionFromText(text);
   // One roll for this line, for the hippo that person selected. Every screen uses it,
   // so friends see the same move. The picture shows on about half of those lines.
@@ -514,7 +524,10 @@ function handleChat(world: World, ws: PersonSocket, msg: RoomMessage): void {
   if (!ws.roomId || !ws.userId || !world.rooms.has(ws.roomId)) return;
   const text = clip(msg.text, 200);
   if (!text) return;
+  if (blockSpam(ws, text)) return;
   if (!allowChatLine(ws)) return;
+  if (!ws.recentLines) ws.recentLines = [];
+  rememberLine(ws.recentLines, text);
   broadcast(world, ws.roomId, {
     type: 'send',
     text: text,
@@ -1060,6 +1073,16 @@ function cleanColor(value: string | undefined, fallback: string): string {
 // other apps on the desktop.
 function clip(value: string | undefined, max: number): string {
   return cleanChatText(value, max);
+}
+
+// The same line three times, a line of one character, or two links.
+// Only the sender is told. They stay in the room, and the line is not sent.
+function blockSpam(ws: PersonSocket, text: string): boolean {
+  if (!ws.recentLines) ws.recentLines = [];
+  const note = spamNote(text, ws.recentLines);
+  if (!note) return false;
+  send(ws, { type: 'error', text: note });
+  return true;
 }
 
 // The chat box is on top of everyone's screen, so one window may not fill it. Lines over

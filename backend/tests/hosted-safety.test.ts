@@ -274,6 +274,35 @@ describe('a hosted server and strangers', { concurrency: 1 }, function () {
     back.ws.close();
   });
 
+  test('the same line, a mashed line, and two links stay with the sender', async function () {
+    const ada = await personWithPet('ada_spam', 'spam-room');
+    const bea = await personWithPet('bea_spam', 'spam-room');
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'Hello' });
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'HELLO' });
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'hello' });
+    await waitFor(ada.win, function (msg) { return msg.type === 'error' && msg.text === 'You already said that.'; });
+    await pause(100);
+    const hellos = bea.win.inbox.filter(function (msg) {
+      return msg.type === 'send' && msg.userId === ada.userId && (msg.text || '').toLowerCase() === 'hello';
+    });
+    assert.equal(hellos.length, 2);
+    assert.equal(bea.win.inbox.some(function (msg) { return msg.type === 'error'; }), false);
+
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'aaaaaaaa' });
+    await waitFor(ada.win, function (msg) { return msg.type === 'error' && msg.text === 'That line is just the same character.'; });
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'see https://one.test/a and https://two.test/b' });
+    await waitFor(ada.win, function (msg) { return msg.type === 'error' && msg.text === 'Send one link at a time.'; });
+    await pause(100);
+    assert.equal(bea.win.inbox.some(function (msg) { return msg.text === 'aaaaaaaa'; }), false);
+    assert.equal(bea.win.inbox.some(function (msg) { return (msg.text || '').indexOf('two.test') !== -1; }), false);
+
+    // Still in the room: a normal line, and one link, both arrive for the friend.
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'see https://one.test/a' });
+    await waitFor(bea.win, function (msg) { return msg.type === 'send' && msg.text === 'see https://one.test/a'; });
+    ada.win.send({ type: 'pet', shape: 'cat', text: 'a different line' });
+    await waitFor(bea.win, function (msg) { return msg.type === 'send' && msg.text === 'a different line'; });
+  });
+
   test('a window that floods the chat is slowed down, and only it is told', async function () {
     const ida = await personWithPet('ida_safe', 'ida-room');
     const jon = await personWithPet('jon_safe', 'ida-room');

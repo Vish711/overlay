@@ -19,6 +19,7 @@ import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
 import type { Animal } from '../../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import { serverPageUrl, socketUrl } from '../../shared/server-url.js';
+import { rememberLine, spamNote } from '../../shared/chat.js';
 import { passwordError, roomIdError } from '../../shared/limits.js';
 import { accountFailureText, socketNotice } from '../../shared/security-notes.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
@@ -456,6 +457,10 @@ function choosePet(pet: Animal): void {
   if (inRoom()) showPet('');
 }
 
+// The last two lines this page sent. The server checks too, so skipping the page
+// does not get the line into the room.
+const said: string[] = [];
+
 // Sends one line from the chat box, here or on the desktop overlay. A line can go
 // only to someone who is in the room now; anything else goes to everyone.
 function sendText(text: string, to: string): boolean {
@@ -463,8 +468,16 @@ function sendText(text: string, to: string): boolean {
     showNote('Type a line for your pet to say.');
     return false;
   }
+  // The same line, a mashed line, or two links. Shown here, and nothing is sent.
+  // This window stays in the room.
+  const spam = spamNote(text, said);
+  if (spam) {
+    showNote(spam);
+    return false;
+  }
   const target = to && to !== myId && roomPeople.some(function (user) { return user.id === to; }) ? to : '';
   if (showPet(text, target)) {
+    rememberLine(said, text);
     showNote(chosen.name + ' is saying it. ' + sendToNote(target));
     return true;
   }
@@ -582,6 +595,7 @@ function onMessage(msg: RoomMessage): void {
       shape: chosen.shape
     });
     describeRoom();
+    said.length = 0;
     showNote('');
     showChatReady();
     showPet('');
@@ -638,6 +652,7 @@ joinBtn.addEventListener('click', function () {
 leaveBtn.addEventListener('click', function () {
   if (!inRoom()) return;
   sendJson({ type: 'leave' });
+  said.length = 0;
   joinedRoom = null;
   stage.session.roomId = null;
   stage.session.pets = [];

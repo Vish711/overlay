@@ -35,6 +35,46 @@ export function allowLine(times: number[], now: number, limit: number = LINE_LIM
   return true;
 }
 
+// A line the room should not see. Null means it is fine.
+// The same words three times in a row, a line of one character, or two links.
+// Capitals do not make a different line. `recent` is the last lines that were sent.
+export function spamNote(text: string, recent: string[]): string | null {
+  const line = cleanChatText(text, 200).toLowerCase();
+  if (!line) return null;
+  if (oneCharacter(line)) return 'That line is just the same character.';
+  if (linkCount(line) > 1) return 'Send one link at a time.';
+  const last = recent.length - 1;
+  if (last >= 1 && recent[last] === line && recent[last - 1] === line) {
+    return 'You already said that.';
+  }
+  return null;
+}
+
+// Keep the last two lines that were actually sent. A refused line is not recorded,
+// so the person can say something else right away.
+export function rememberLine(recent: string[], text: string): void {
+  const line = cleanChatText(text, 200).toLowerCase();
+  if (!line) return;
+  recent.push(line);
+  if (recent.length > 2) recent.shift();
+}
+
+// Eight or more of one character, like aaaaaaaa. Spaces in between do not hide it.
+function oneCharacter(line: string): boolean {
+  const chars = Array.from(line).filter(function (ch) { return ch !== ' '; });
+  if (chars.length < 8) return false;
+  for (let i = 1; i < chars.length; i++) {
+    if (chars[i] !== chars[0]) return false;
+  }
+  return true;
+}
+
+// http, https, or www. "https://www.example.com" is one link, not two.
+function linkCount(line: string): number {
+  const found = line.match(/https?:\/\/\S+|www\.\S+/gi);
+  return found ? found.length : 0;
+}
+
 // Where the chat box sits: its distance from the left edge and from the bottom edge of
 // the window. Measuring from the bottom-left keeps it in that corner when the window
 // changes size.
