@@ -36,16 +36,78 @@ The desktop app opens a room window and a transparent overlay that stays above o
 
 Boxes and homes are saved to your account, so you need to be signed in to use them. The overlay follows the room you joined with the same account, so sign in before opening it.
 
+## Accessibility
+
+- **Chat history.** Every line said in the room, plus who joined and left, as
+  text. A screen reader reads new entries on its own.
+- **Voice mode.** The button in the header reads the room out loud, and says
+  what a box is for when you tab into it. It starts off, so it does not talk
+  over a screen reader. Passwords are never read back.
+- Every box has a label, the steps announce themselves, and the pet layer is
+  marked as decoration, since the chat history carries the same words.
+
 ## Commands
 
 ```bash
 make install        # install dependencies in each folder
-make test           # run all tests
+make test           # the tests that need no extra setup
 make test-shared    # shared logic
 make test-backend   # planner, storage, and server
 make test-frontend  # type check of the browser code
 make test-e2e       # browser tests: the real page in Chromium (see e2e/README.md)
 ```
+
+## Tests
+
+Four layers. Each one covers what the layer below it cannot, and none of them
+reach Firestore or need the key file.
+
+| Layer | Command | Lives in |
+|---|---|---|
+| Shared logic | `make test-shared` | `shared/tests/` |
+| Backend | `make test-backend` | `backend/tests/` |
+| Frontend types | `make test-frontend` | `frontend/` |
+| Browser, end to end | `make test-e2e` | `e2e/tests/` |
+
+`make test` runs the first three. The browser tests are separate because they
+need Chromium downloaded; `make install` fetches it.
+
+### Backend
+
+**Shared logic** covers the pure functions the server and the browser both use:
+box geometry, home slots, free movement, sprites, the spatial hash, sessions,
+actions, and round drawing. No server, no browser, no database.
+
+**Backend** covers the planner (grid, A\*, conflict finding, CBS, rounds,
+wandering) and the server (accounts, sign-in, rooms, messages, boxes, homes).
+Storage sits behind the `Store` interface in `backend/src/backend/store.ts`.
+Firestore is one implementation of it; the tests pass an in-memory fake
+(`backend/tests/memory-store.ts`) instead, so every run starts from an empty
+database and nothing touches the cloud.
+
+### Frontend
+
+**Frontend types** is `tsc --noEmit` over the browser code. It catches wrong
+message shapes and missing cases, but it runs nothing.
+
+**Browser** drives a real Chromium against a real server, started by
+`e2e/server.mjs` with the same in-memory store, so these tests never reach
+Firestore either. They run one at a time, because they share that one server's
+rooms. `e2e/README.md` has the details.
+
+What the browser tests cover:
+
+- the three steps of the page, and every move between them
+- signing up, logging in, signing out, bad input, and what a reload keeps
+- rooms: joining, leaving, a bad room id, and the list of who is online
+- pets: picking one, hiding yours, hiding all, and the `H` key
+- obstacles and homes: the two modes, drawing a box, and a saved box coming back
+- the chat box, hippo reactions, and the poof when a box goes
+- two people in one room, seeing each other arrive and leave
+- the overlay page and its own controls
+- labels, live regions, the chat history, and voice mode
+
+Add `--ui` for Playwright's viewer: `cd e2e && npx playwright test --ui`.
 
 ## Layout
 

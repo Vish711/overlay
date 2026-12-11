@@ -79,6 +79,8 @@ export async function reload(page: Page): Promise<void> {
 }
 
 export async function signUp(page: Page, username: string): Promise<void> {
+  // The sign-in card has two tabs, and Create account is the second one.
+  await page.click('#tab-signup');
   await page.fill('#account-name', username);
   await page.fill('#account-pass', PASSWORD);
   await page.click('#sign-up');
@@ -99,6 +101,13 @@ export function myUserId(page: Page): Promise<string> {
 
 // Joins a room: a blank id asks the server for a new room. Returns the room's id.
 export async function joinRoom(page: Page, roomId?: string): Promise<string> {
+  // The room boxes live on the room-picking step, so a window already in a room has
+  // to step out first. A reload puts the page straight back into its room, which is
+  // how a test can arrive here still in one.
+  if (await page.locator('#view-room').isVisible()) {
+    await page.click('#leave');
+    await expect(page.locator('#view-join')).toBeVisible();
+  }
   await page.evaluate(function () { window.__msgs.length = 0; });
   await page.fill('#room', roomId || '');
   await page.click('#join');

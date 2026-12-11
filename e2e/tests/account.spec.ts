@@ -9,6 +9,8 @@ const signedIn = (page: Page) => page.locator('#account-signed-in');
 const signedOut = (page: Page) => page.locator('#account-signed-out');
 
 async function tryAccount(page: Page, button: '#sign-up' | '#log-in', username: string, password: string): Promise<void> {
+  // The sign-in card has two tabs, and only the chosen one's button is shown.
+  await page.click(button === '#sign-up' ? '#tab-signup' : '#tab-login');
   await page.fill('#account-name', username);
   await page.fill('#account-pass', password);
   await page.click(button);

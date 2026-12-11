@@ -13,6 +13,7 @@
 import { attach } from './stage.js';
 import type { BoxChange } from './stage.js';
 import { createChatPanel, type ChatPanel } from './chat-panel.js';
+import { createVoice } from './speech.js';
 import { extraKindFor } from '../../shared/reactions.js';
 import type { SavedHome } from '../../shared/home-spots.js';
 import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
@@ -59,7 +60,53 @@ const drawBtn = mustEl('draw-obstacles');
 const homesBtn = mustEl('set-homes');
 const fillBtn = mustEl('fill-screen');
 const petList = mustEl('pet-list');
+// The page's three steps. Only one shows at a time.
+const viewAuth = mustEl('view-auth');
+const viewJoin = mustEl('view-join');
+const viewRoom = mustEl('view-room');
+const chatLog = mustEl('chat-log');
+const voiceBtn = mustEl('voice-toggle');
+const tabLogin = mustEl('tab-login');
+const tabSignup = mustEl('tab-signup');
 const stageCanvas = mustEl('stage') as HTMLCanvasElement;
+
+// Voice mode reads the room out loud. It is remembered on this computer, and
+// it is separate from the saved room state because it is about this browser,
+// not about the account.
+const VOICE_KEY = 'overlay-voice';
+
+const voice = createVoice(function (on) {
+  voiceBtn.textContent = on ? 'Voice on' : 'Voice off';
+  voiceBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  try {
+    localStorage.setItem(VOICE_KEY, on ? 'on' : 'off');
+  } catch (err) {
+    // A browser with storage turned off still speaks for this visit.
+  }
+});
+
+// Adds a line to the room's chat history, and speaks it in voice mode. The
+// element is a live region, so a screen reader reads it without voice mode.
+function addLogLine(text: string, kind: 'said' | 'mine' | 'event'): void {
+  const empty = chatLog.querySelector('.empty');
+  if (empty) empty.remove();
+  const line = document.createElement('p');
+  line.className = 'log-line' + (kind === 'mine' ? ' mine' : kind === 'event' ? ' event' : '');
+  line.textContent = text;
+  chatLog.appendChild(line);
+  // Keep the newest line in view, and keep the list from growing without end.
+  while (chatLog.children.length > 200) chatLog.removeChild(chatLog.children[0]);
+  chatLog.scrollTop = chatLog.scrollHeight;
+  voice.say(text);
+}
+
+function clearLog(): void {
+  chatLog.textContent = '';
+  const empty = document.createElement('span');
+  empty.className = 'empty';
+  empty.textContent = 'Nothing said yet.';
+  chatLog.appendChild(empty);
+}
 
 const remembered = loadState();
 let socket: WebSocket | null = null;
@@ -218,7 +265,9 @@ function markSelected(): void {
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!(item instanceof HTMLElement)) continue;
-    item.classList.toggle('selected', item.dataset.shape === chosen.shape);
+    const mine = item.dataset.shape === chosen.shape;
+    item.classList.toggle('selected', mine);
+    item.setAttribute('aria-pressed', mine ? 'true' : 'false');
   }
 }
 
@@ -389,7 +438,30 @@ function keepAccount(token: string, userId: string, username: string): void {
   sendAccountBind();
 }
 
+// Sign in, then pick a room, then the room. The step follows the sign-in token
+// and the joined room, so a refresh lands back where you were.
+// Which step was on screen last, so focus only moves when the step changes.
+let shownStep = '';
+
+function showView(): void {
+  const signedIn = !!myToken;
+  const roomOpen = signedIn && !!joinedRoom;
+  viewAuth.hidden = signedIn;
+  viewJoin.hidden = !signedIn || roomOpen;
+  viewRoom.hidden = !roomOpen;
+
+  // The step that just went away may have held the focus, which would leave a
+  // screen reader on nothing. Put it on the new step's heading instead.
+  const step = roomOpen ? 'room' : (signedIn ? 'join' : 'auth');
+  if (shownStep && shownStep !== step) {
+    const heading = document.getElementById(step + '-heading');
+    if (heading) heading.focus();
+  }
+  shownStep = step;
+}
+
 function showAccount(): void {
+  showView();
   const signedIn = !!myToken;
   accountSignedOut.hidden = signedIn;
   accountSignedIn.hidden = !signedIn;
@@ -412,8 +484,76 @@ function finishSignOut(): void {
   renderFriends([]);
   showAccount();
   showChatReady();
+  // Back to the Log in tab: that is what the next person wants first.
+  pickAuthTab(true);
   showNote(socketNotice('signed-out', ''));
 }
+
+// The card has two tabs. Only the chosen tab's button shows.
+function pickAuthTab(login: boolean): void {
+  tabLogin.classList.toggle('selected', login);
+  tabSignup.classList.toggle('selected', !login);
+  tabLogin.setAttribute('aria-selected', login ? 'true' : 'false');
+  tabSignup.setAttribute('aria-selected', login ? 'false' : 'true');
+  logInBtn.hidden = !login;
+  signUpBtn.hidden = login;
+  accountPass.autocomplete = login ? 'current-password' : 'new-password';
+  accountNote.textContent = '';
+}
+
+tabLogin.addEventListener('click', function () { pickAuthTab(true); });
+tabSignup.addEventListener('click', function () { pickAuthTab(false); });
+pickAuthTab(true);
+
+// Enter sends the form, so neither step needs the mouse.
+function onEnter(field: HTMLInputElement, run: () => void): void {
+  field.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') run();
+  });
+}
+onEnter(accountName, function () { accountPass.focus(); });
+onEnter(accountPass, function () { (logInBtn.hidden ? signUpBtn : logInBtn).click(); });
+onEnter(nameInput, function () { joinBtn.click(); });
+onEnter(roomInput, function () { joinBtn.click(); });
+
+voiceBtn.addEventListener('click', function () {
+  if (!voice.supported()) {
+    showNote('This browser cannot read the room out loud.');
+    return;
+  }
+  const next = !voice.isOn();
+  voice.setOn(next);
+  showNote(next ? 'Voice mode is on.' : 'Voice mode is off.');
+  // Said from the button press, which is also what lets a browser start speaking.
+  if (next) voice.say('Voice mode is on.');
+});
+
+if (!voice.supported()) {
+  (voiceBtn as HTMLButtonElement).disabled = true;
+  voiceBtn.textContent = 'Voice not available';
+} else {
+  let savedVoice = '';
+  try {
+    savedVoice = localStorage.getItem(VOICE_KEY) || '';
+  } catch (err) {
+    savedVoice = '';
+  }
+  if (savedVoice === 'on') voice.setOn(true);
+}
+
+// In voice mode, tabbing into a box says what it is for and what is in it.
+document.addEventListener('focusin', function (event) {
+  if (!voice.isOn()) return;
+  const field = event.target;
+  if (!(field instanceof HTMLInputElement)) return;
+  const label = field.id ? document.querySelector('label[for="' + field.id + '"]') : null;
+  const says = (label && label.textContent) || field.placeholder || 'Text box';
+  // A password is never read back out loud.
+  const value = field.type === 'password'
+    ? (field.value ? 'filled in' : 'empty')
+    : (field.value || 'empty');
+  voice.say(says + '. ' + value);
+});
 
 logInBtn.addEventListener('click', function () { sendAccount('/api/login'); });
 signUpBtn.addEventListener('click', function () { sendAccount('/api/signup'); });
@@ -501,7 +641,9 @@ function markSendTo(): void {
   const chips = friendsDiv.querySelectorAll('button');
   for (let i = 0; i < chips.length; i++) {
     const chip = chips[i];
-    chip.classList.toggle('selected', !!to && chip.dataset.id === to);
+    const picked = !!to && chip.dataset.id === to;
+    chip.classList.toggle('selected', picked);
+    chip.setAttribute('aria-pressed', picked ? 'true' : 'false');
   }
 }
 
@@ -540,6 +682,7 @@ function renderFriends(users: Array<{ id: string; name: string }> | undefined): 
 }
 
 function describeRoom(): void {
+  showView();
   if (!joinedRoom) {
     roomInfo.textContent = '';
     return;
@@ -582,8 +725,17 @@ function connect(): void {
   });
 }
 
+// How one line reads in the history: who said it, and whether it was private.
+function logLineFor(msg: RoomMessage): string {
+  const who = msg.userId === myId ? 'You' : (msg.userName || 'Someone');
+  let privately = '';
+  if (msg.to) privately = msg.to === myId ? ' (to you)' : ' (to ' + (msg.toName || 'someone') + ')';
+  return who + privately + ': ' + (msg.text || '');
+}
+
 function onMessage(msg: RoomMessage): void {
   if (msg.type === 'joined') {
+    const wasRoom = joinedRoom;
     joinedRoom = msg.roomId || joinedRoom;
     myId = msg.userId || myId;
     stage.session.roomId = msg.roomId || null;
@@ -598,7 +750,18 @@ function onMessage(msg: RoomMessage): void {
     said.length = 0;
     showNote('');
     showChatReady();
+    // A reconnect to the same room keeps the history. A different room starts over.
+    if (joinedRoom !== wasRoom) {
+      clearLog();
+      addLogLine('You joined room ' + joinedRoom + '.', 'event');
+    }
     showPet('');
+  }
+
+  // Every line said in the room, including your own. The server sends this
+  // alongside the pet, and only to the people a private line was meant for.
+  if (msg.type === 'send' && msg.text) {
+    addLogLine(logLineFor(msg), msg.userId === myId ? 'mine' : 'said');
   }
   if (msg.type === 'pet' || msg.type === 'snapshot' || msg.type === 'remove') {
     stage.apply(msg);
@@ -620,9 +783,11 @@ function onMessage(msg: RoomMessage): void {
   }
   if (msg.type === 'user_joined' && msg.user && msg.user.id !== myId) {
     showNote(msg.user.name + ' joined.');
+    addLogLine(msg.user.name + ' joined the room.', 'event');
   }
   if (msg.type === 'user_left' && msg.user) {
     showNote(msg.user.name + ' left.');
+    addLogLine(msg.user.name + ' left the room.', 'event');
   }
   if (msg.type === 'error') showNote(socketNotice('error', msg.text));
   // The server deleted this token. Clear the page when it still holds that token.
@@ -666,6 +831,7 @@ leaveBtn.addEventListener('click', function () {
   describeRoom();
   renderFriends([]);
   showChatReady();
+  clearLog();
   showNote('You left the room. Your pet is hidden.');
 });
 

@@ -25,33 +25,40 @@ test.afterAll(async function () {
   await B.context().close();
 });
 
-test('you have to sign in before you can join a room', async function () {
+test('a signed-out window is not offered a room to join', async function () {
+  // The page now asks for a sign-in first and only then shows the room step, so
+  // the join controls are not reachable at all until that is done.
+  await expect(A.locator('#view-auth')).toBeVisible();
+  await expect(A.locator('#view-join')).toBeHidden();
+  await expect(A.locator('#join')).toBeHidden();
+  await expect(A.locator('#room-info')).toHaveText('');
+});
+
+// A room id is typed on the room-picking step, so the two refusals below happen
+// there, before this window has a room of its own to stay in.
+test('a made-up room name is refused on the page', async function () {
+  await signUp(A, annName);
+  await A.fill('#room', 'my-cool-room');
   await A.click('#join');
-  await expect(note(A)).toHaveText('Sign in first.');
+  await expect(note(A)).toHaveText('Leave the box blank for a new room, or paste the room id you were given.');
+  await expect(A.locator('#view-join')).toBeVisible();
+  await expect(A.locator('#room-info')).toHaveText('');
+});
+
+test('a room id that looks right but isn\'t open is refused by the server', async function () {
+  await A.fill('#room', 'room-' + '0'.repeat(24));
+  await A.click('#join');
+  await expect(note(A)).toHaveText('That room is not open.');
+  await expect(A.locator('#view-join')).toBeVisible();
   await expect(A.locator('#room-info')).toHaveText('');
 });
 
 test('a blank room id makes a new room, and the page shows its id to share', async function () {
-  await signUp(A, annName);
   roomId = await joinRoom(A);
   expect(roomId).toMatch(/^room-[0-9a-f]{24}$/);
   await expect(A.locator('#room-info')).toContainText('In room ' + roomId);
   await expect(A.locator('#room')).toHaveValue(roomId);
   await expect(friends(A)).toContainText(annName + ' (you)');
-});
-
-test('a made-up room name is refused on the page, and you stay in your room', async function () {
-  await A.fill('#room', 'my-cool-room');
-  await A.click('#join');
-  await expect(note(A)).toHaveText('Leave the box blank for a new room, or paste the room id you were given.');
-  await expect(A.locator('#room-info')).toContainText(roomId);
-});
-
-test('a room id that looks right but isn\'t open is refused by the server, and you stay in your room', async function () {
-  await A.fill('#room', 'room-' + '0'.repeat(24));
-  await A.click('#join');
-  await expect(note(A)).toHaveText('That room is not open.');
-  await expect(A.locator('#room-info')).toContainText(roomId);
 });
 
 test('a friend joins by pasting the id (capitals don\'t matter), and both see each other', async function () {

@@ -8,7 +8,7 @@ install:
 	cd frontend && npm install
 	cd backend && npm install
 	cd desktop && npm install
-	cd e2e && npm install && npx playwright install chromium
+	cd e2e && npm install && npx playwright install chromium firefox
 
 test: test-shared test-backend test-frontend
 
