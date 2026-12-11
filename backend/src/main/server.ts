@@ -109,12 +109,12 @@ const SCRIPT_DIR = path.join(REPO, 'frontend', 'dist', 'frontend', 'src');
 const SHARED_DIR = path.join(REPO, 'frontend', 'dist', 'shared');
 
 const SHAPES: { [shape: string]: string } = {
-  cat: '#b3a79c',
-  dog: '#9c7e6a',
+  cat: '#ff8000',
+  dog: '#47985b',
   ghost: '#98a4ad',
   fire: '#d8c3a0',
-  star: '#b2a2b8',
-  heart: '#d4a59c'
+  star: '#8d6fc1',
+  heart: '#c98b8b'
 };
 
 interface PersonSocket extends WebSocket {
@@ -499,10 +499,6 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
   if (!ws.recentLines) ws.recentLines = [];
   rememberLine(ws.recentLines, text);
   const action = actionFromText(text);
-  // One roll for this line, for the hippo that person selected. Every screen uses it,
-  // so friends see the same move. The picture shows on about half of those lines.
-  const anim = Math.floor(Math.random() * 10);
-  const effect = Math.random() < 0.5;
   const heard: RoomMessage = {
     type: 'pet',
     id: pet.id,
@@ -515,9 +511,7 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
     roomId: pet.roomId,
     to: toId,
     toName: toName,
-    action: action,
-    anim: anim,
-    effect: effect
+    action: action
   };
   broadcastSome(world, ws.roomId, heard, ws.userId, toId);
   broadcastSome(world, ws.roomId, {

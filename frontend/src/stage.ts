@@ -474,8 +474,7 @@ export function attach(canvas: HTMLCanvasElement, options?: StageOptions): Stage
     pet.bubble = { x: bx, y: by, w: bw, h: bh };
   }
 
-  // A new line makes the pet react in its own way (shared/reactions.ts). Dancing wins
-  // over talking. The reaction is only drawn: walking and bumps still use x and y.
+  // A line does not play a move. Dancing still hops. Walking and bumps still use x and y.
   function talkBounce(pet: Pet, now: number): Bounce {
     const dancing = pet.danceUntil > now;
     const talking = pet.speechUntil > now;

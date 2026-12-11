@@ -1,4 +1,4 @@
-// The chat box and hippo reactions, with two people in one room: Ann (window A) and Bea (window B).
+// The chat box, with two people in one room: Ann (window A) and Bea (window B).
 // The tests run in order and share the two windows.
 
 import { test, expect, type Page } from '@playwright/test';
@@ -56,19 +56,15 @@ test('two people sign up and join the same room, and the chat box turns on', asy
   await expect(A.locator('.mm-chat-form option[value="' + bId + '"]')).toHaveCount(1);
 });
 
-test('Huggy: a line reaches the other person, and hearts float up beside the chat box', async function () {
+test('a line reaches the other person, and nothing floats beside the chat box', async function () {
   await pickHippo(A, 'heart');
   await A.waitForTimeout(300);
   await say(A, 'hello friends');
   await waitForMessage(B, function (m) { return m.type === 'pet' && m.userId === aId && m.text === 'hello friends'; });
-  await expect(A.locator('.mm-chat-float.heart svg')).toHaveCount(3, { timeout: 1500 });
+  await expect(A.locator('.mm-chat-float')).toHaveCount(0);
   await expect(chatInput(A)).toHaveValue('');
-});
-
-test('Snoozy: z\'s float up beside the chat box, and every float is cleaned up afterwards', async function () {
   await say(B, 'nap time');
-  await expect(B.locator('.mm-chat-float.z')).toHaveCount(3, { timeout: 1500 });
-  await expect(A.locator('.mm-chat-float')).toHaveCount(0, { timeout: 4000 });
+  await expect(B.locator('.mm-chat-float')).toHaveCount(0);
 });
 
 test('picking a different hippo does not send your last line again', async function () {
@@ -167,7 +163,7 @@ test('right-clicking your hippo hides it, the button says "Show my pet", and cli
   await expect(A.locator('#room-info')).toContainText(roomId, { timeout: 6000 });
   await A.waitForTimeout(1500);
   // Zoomy's body color, so the click lands on Ann's own hippo.
-  const seen = await lookAtStage(A, [0x9c, 0x7e, 0x6a]);
+  const seen = await lookAtStage(A, [0x47, 0x98, 0x5b]);
   expect(seen.pet, 'Ann\'s hippo is on the stage').not.toBeNull();
   await A.mouse.click(seen.pet!.x, seen.pet!.y, { button: 'right' });
   await expect(A.locator('#clear-pets')).toHaveText('Show my pet', { timeout: 2000 });

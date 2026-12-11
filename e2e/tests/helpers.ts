@@ -23,12 +23,12 @@ export function uniqueName(base: string): string {
 
 // Each hippo's body color, for finding it on a canvas.
 export const HIPPO_COLORS: { [shape: string]: [number, number, number] } = {
-  cat: [0xb3, 0xa7, 0x9c],    // Snoozy
-  dog: [0x9c, 0x7e, 0x6a],    // Zoomy
+  cat: [0xff, 0x80, 0x00],    // Snoozy
+  dog: [0x47, 0x98, 0x5b],    // Zoomy
   ghost: [0x98, 0xa4, 0xad],  // Floaty
   fire: [0xd8, 0xc3, 0xa0],   // Wiggles
-  star: [0xb2, 0xa2, 0xb8],   // Dreamy
-  heart: [0xd4, 0xa5, 0x9c],  // Huggy
+  star: [0x8d, 0x6f, 0xc1],   // Dreamy
+  heart: [0xc9, 0x8b, 0x8b],  // Huggy
 };
 
 // Opens the room page in a fresh browser profile (its own storage), and waits until it has
