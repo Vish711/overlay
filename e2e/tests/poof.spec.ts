@@ -28,7 +28,7 @@ async function drawBoxWithMouse(page: Page, box: Area): Promise<boolean> {
   const free = await page.evaluate(function (points) {
     return points.map(function (p) {
       const el = document.elementFromPoint(p[0], p[1]);
-      return !!el && !el.closest('button, input, select, textarea, a, #draw-obstacles');
+      return !!el && !el.closest('button, input, select, textarea, a, .mm-chat, #draw-obstacles');
     });
   }, corners);
   const start = free.indexOf(true);
@@ -105,10 +105,18 @@ test.describe('a wandering hippo (no homes set)', function () {
     const quiet = await look(A);
     const start = quiet.pet!;
     box = boxAround(start, 100);
-    const withMouse = await drawBoxWithMouse(A, box);
-    // Only if a button covers every corner: send the box the way the page does.
+    let withMouse = await drawBoxWithMouse(A, box);
+    // The box should now be saved. If a button or the chat box covered every corner (so the
+    // mouse couldn't draw it), send the box the way the page does instead.
+    const saved = async function () {
+      return (await messages(A)).some(function (m) { return m.type === 'boxes' && !!m.boxes && m.boxes.length === 1; });
+    };
+    if (withMouse) {
+      await expect.poll(saved, { timeout: 1500 }).toBe(true).catch(function () { withMouse = false; });
+    }
     if (!withMouse) await sendOnSocket(A, { type: 'box-add', box: box });
-    test.info().annotations.push({ type: 'box', description: withMouse ? 'drawn with the mouse' : 'sent on the socket (a button was in the way)' });
+    await expect.poll(saved, { timeout: 2000, message: 'the box is saved' }).toBe(true);
+    test.info().annotations.push({ type: 'box', description: withMouse ? 'drawn with the mouse' : 'sent on the socket (something was in the way)' });
 
     const poof = await watchPoof(A, 700);
     expect(poof.peak, 'a cloud puffs up').toBeGreaterThan(quiet.cloud + 300);
