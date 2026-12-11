@@ -341,6 +341,48 @@
       min-height: 0;
     }
     #note:empty, #account-note:empty { display: none; }
+    /* Labels every screen reader reads, and voice mode speaks, without
+       changing a layout built around placeholders. */
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .topbar-right { display: flex; align-items: center; gap: 10px; }
+    button.voice {
+      flex: none;
+      padding: 5px 14px;
+      font-size: 13px;
+    }
+    button.voice[aria-pressed="true"] {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    /* The room's chat history. Everyone can read it; voice mode speaks it. */
+    .chat-log {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .log-line {
+      font-size: 13.5px;
+      line-height: 1.45;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: var(--field);
+    }
+    .log-line .who { font-weight: 800; color: var(--text); }
+    .log-line.mine { background: var(--rose-soft); }
+    .log-line.event { background: none; padding: 2px 10px; color: var(--muted); font-size: 13px; }
   </style>
 </head>
 <body>
@@ -350,10 +392,13 @@
         <canvas id="logo-canvas" width="64" height="64" aria-hidden="true"></canvas>
         <h1>Motto<span>Motto</span></h1>
       </div>
-      <span class="status">
-        <span class="dot" id="status-dot"></span>
-        <span id="status">Disconnected</span>
-      </span>
+      <div class="topbar-right">
+        <button id="voice-toggle" class="voice" type="button" aria-pressed="false">Voice off</button>
+        <span class="status">
+          <span class="dot" id="status-dot"></span>
+          <span id="status">Disconnected</span>
+        </span>
+      </div>
     </header>
 
     <div id="account-signed-in" class="account-bar" hidden>
@@ -361,38 +406,44 @@
       <button id="sign-out" class="link-btn" type="button">Sign out</button>
     </div>
 
-    <div id="note" class="note"></div>
+    <div id="note" class="note" role="status" aria-live="polite"></div>
 
     <section id="view-auth">
       <p class="tagline">Tiny pixel hippos that wander your screen. Pick one, join a room, and say hi to your friends.</p>
       <div class="card">
+        <h2 class="sr-only" id="auth-heading" tabindex="-1">Sign in</h2>
         <div id="account-signed-out">
-          <div class="tabs">
-            <button id="tab-login" class="tab selected" type="button">Log in</button>
-            <button id="tab-signup" class="tab" type="button">Create account</button>
+          <div class="tabs" role="tablist" aria-label="Sign in or create an account">
+            <button id="tab-login" class="tab selected" type="button" role="tab" aria-selected="true">Log in</button>
+            <button id="tab-signup" class="tab" type="button" role="tab" aria-selected="false">Create account</button>
           </div>
+          <label class="sr-only" for="account-name">Username, 3 to 20 letters, numbers, or underscore</label>
           <input id="account-name" placeholder="Username (3 to 20 letters, numbers, _)" maxlength="20" autocomplete="username" />
+          <label class="sr-only" for="account-pass">Password, at least 8 characters</label>
           <input id="account-pass" type="password" placeholder="Password (at least 8 characters)" autocomplete="current-password" />
           <div class="btn-row">
             <button id="log-in" class="primary" type="button">Log in</button>
             <button id="sign-up" class="primary" type="button" hidden>Create account</button>
           </div>
         </div>
-        <div id="account-note" class="note"></div>
+        <div id="account-note" class="note" role="status" aria-live="polite"></div>
       </div>
     </section>
 
     <section id="view-join" hidden>
       <p class="tagline">Pick a name and a room. Share the room id, and whoever joins it sees your hippo.</p>
       <div class="card">
-        <h2>Join a room</h2>
+        <h2 tabindex="-1" id="join-heading">Join a room</h2>
+        <label class="sr-only" for="name">Your name</label>
         <input id="name" placeholder="Your name" value="player" maxlength="20" />
+        <label class="sr-only" for="room">Room ID, 4 to 32 letters, numbers, or dashes. Leave it blank for a new room.</label>
         <input id="room" placeholder="Room ID &mdash; blank makes a new one" maxlength="32" />
         <div class="btn-row">
           <button id="join" class="primary" type="button">Join room</button>
         </div>
         <details class="advanced">
           <summary>Use another server</summary>
+          <label class="sr-only" for="server">Server address, host and port</label>
           <input id="server" placeholder="Server (host:port)" />
           <div class="btn-row">
             <button id="use-server" type="button">Use this server</button>
@@ -403,7 +454,7 @@
 
     <section id="view-room" hidden>
       <div class="card">
-        <h2>Room</h2>
+        <h2 tabindex="-1" id="room-heading">Room</h2>
         <div id="room-info" class="room-info"></div>
         <div class="btn-row" style="margin-top: 10px;">
           <button id="leave" type="button">Leave room</button>
@@ -413,9 +464,16 @@
       </div>
 
       <div class="card">
-        <h2>Online</h2>
-        <div id="friends" class="friend-list">
+        <h2 id="online-heading">Online</h2>
+        <div id="friends" class="friend-list" aria-labelledby="online-heading">
           <span class="empty">Nobody in the room yet.</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 id="log-heading">Chat history</h2>
+        <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-labelledby="log-heading">
+          <span class="empty">Nothing said yet.</span>
         </div>
       </div>
 
@@ -438,7 +496,7 @@
   </div>
 
   <div class="stage-wrap">
-    <canvas id="stage"></canvas>
+    <canvas id="stage" aria-hidden="true"></canvas>
     <div id="stage-note" class="stage-note"></div>
   </div>
   <script type="module" src="/js/client.js"></script>
