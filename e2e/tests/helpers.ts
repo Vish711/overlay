@@ -25,7 +25,7 @@ export function uniqueName(base: string): string {
 export const HIPPO_COLORS: { [shape: string]: [number, number, number] } = {
   cat: [0xff, 0x80, 0x00],    // Snoozy
   dog: [0x47, 0x98, 0x5b],    // Zoomy
-  ghost: [0x98, 0xa4, 0xad],  // Floaty
+  ghost: [0x4d, 0x1a, 0x1a],  // Floaty
   fire: [0xd8, 0xc3, 0xa0],   // Wiggles
   star: [0x8d, 0x6f, 0xc1],   // Dreamy
   heart: [0xc9, 0x8b, 0x8b],  // Huggy

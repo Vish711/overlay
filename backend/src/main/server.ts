@@ -111,7 +111,7 @@ const SHARED_DIR = path.join(REPO, 'frontend', 'dist', 'shared');
 const SHAPES: { [shape: string]: string } = {
   cat: '#ff8000',
   dog: '#47985b',
-  ghost: '#98a4ad',
+  ghost: '#4d1a1a',
   fire: '#d8c3a0',
   star: '#8d6fc1',
   heart: '#c98b8b'
