@@ -44,6 +44,7 @@ make test           # run all tests
 make test-shared    # shared logic
 make test-backend   # planner, storage, and server
 make test-frontend  # type check of the browser code
+make test-e2e       # browser tests: the real page in Chromium (see e2e/README.md)
 ```
 
 ## Layout
@@ -53,6 +54,7 @@ make test-frontend  # type check of the browser code
 - `shared/`: code used by both the server and the browser.
 - `desktop/`: the Electron app, which runs the server inside itself.
 - `docs/`: algorithm notes.
+- `e2e/`: browser tests (Playwright) for the room page.
 
 ## Storage
 

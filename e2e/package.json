@@ -1,0 +1,14 @@
+{
+  "name": "overlay-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Browser tests: the real room page in Chromium, against the real server with an in-memory store.",
+  "scripts": {
+    "build": "npm --prefix ../frontend run build && npm --prefix ../backend run build",
+    "test": "npm run build && playwright test",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0"
+  }
+}
