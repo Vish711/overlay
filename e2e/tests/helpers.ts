@@ -21,12 +21,40 @@ export function uniqueName(base: string): string {
   return base.slice(0, 12) + '_' + Math.random().toString(16).slice(2, 8);
 }
 
+// Each hippo's body color, for finding it on a canvas.
+export const HIPPO_COLORS: { [shape: string]: [number, number, number] } = {
+  cat: [0xb3, 0xa7, 0x9c],    // Snoozy
+  dog: [0x9c, 0x7e, 0x6a],    // Zoomy
+  ghost: [0x98, 0xa4, 0xad],  // Floaty
+  fire: [0xd8, 0xc3, 0xa0],   // Wiggles
+  star: [0xb2, 0xa2, 0xb8],   // Dreamy
+  heart: [0xd4, 0xa5, 0x9c],  // Huggy
+};
+
 // Opens the room page in a fresh browser profile (its own storage), and waits until it has
 // connected. Every WebSocket message the page receives is kept in window.__msgs, and the
 // page's socket in window.__sock, so tests can see what the server sent.
 export async function openRoomPage(browser: Browser): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
+  await recordMessages(page);
+  await page.goto('/');
+  await expect(page.locator('#status')).toHaveText('Connected', { timeout: 8000 });
+  return page;
+}
+
+// Opens another page in the same browser profile as `page` (so it shares its sign-in), with
+// its messages recorded too. For example the /overlay page next to the room page.
+export async function openPageBeside(page: Page, url: string): Promise<Page> {
+  const other = await page.context().newPage();
+  await recordMessages(other);
+  await other.goto(url);
+  return other;
+}
+
+// Keeps every WebSocket message the page receives in window.__msgs, and its socket in
+// window.__sock. Call before the page loads.
+export async function recordMessages(page: Page): Promise<void> {
   await page.addInitScript(function () {
     const Real = window.WebSocket;
     window.__msgs = [];
@@ -42,9 +70,6 @@ export async function openRoomPage(browser: Browser): Promise<Page> {
     Recording.prototype = Real.prototype;
     window.WebSocket = Recording;
   });
-  await page.goto('/');
-  await expect(page.locator('#status')).toHaveText('Connected', { timeout: 8000 });
-  return page;
 }
 
 // Reloads the page and waits until it has connected again.
@@ -58,6 +83,18 @@ export async function signUp(page: Page, username: string): Promise<void> {
   await page.fill('#account-pass', PASSWORD);
   await page.click('#sign-up');
   await expect(page.locator('#account-signed-in')).toBeVisible();
+}
+
+// Types a line in the chat box and presses Enter, to everyone or to one person (their id).
+export async function say(page: Page, text: string, to?: string): Promise<void> {
+  await page.selectOption('.mm-chat-form select', to || '');
+  await page.locator('.mm-chat-form input').fill(text);
+  await page.locator('.mm-chat-form input').press('Enter');
+}
+
+// This page's own user id, from its save.
+export function myUserId(page: Page): Promise<string> {
+  return page.evaluate(function () { return JSON.parse(localStorage.getItem('overlay-state') || '{}').userId || ''; });
 }
 
 // Joins a room: a blank id asks the server for a new room. Returns the room's id.
@@ -100,13 +137,14 @@ export interface Area { x: number; y: number; w: number; h: number }
 // What is drawn on the pet canvas now, in page coordinates: where a hippo of this body color
 // is (the middle of its pixels), and how many pixels of poof cloud there are and where.
 // Outside drawing mode the canvas has only hippos, speech bubbles, and clouds on it.
-export async function lookAtStage(page: Page, bodyColor: [number, number, number]): Promise<{
+export async function lookAtStage(page: Page, bodyColor: [number, number, number], canvasId?: string): Promise<{
   pet: (Spot & { w: number; h: number }) | null;
   cloud: number;
   cloudAt: Spot | null;
 }> {
-  return page.evaluate(function (want) {
-    const canvas = document.getElementById('stage') as HTMLCanvasElement;
+  return page.evaluate(function (args) {
+    const want = args.want;
+    const canvas = document.getElementById(args.id) as HTMLCanvasElement;
     const rect = canvas.getBoundingClientRect();
     const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
     let minX = 1e9, minY = 1e9, maxX = -1, maxY = -1, cloud = 0, cx = 0, cy = 0;
@@ -127,7 +165,45 @@ export async function lookAtStage(page: Page, bodyColor: [number, number, number
       cloud: cloud,
       cloudAt: cloud ? { x: rect.left + cx / cloud, y: rect.top + cy / cloud } : null,
     };
-  }, bodyColor);
+  }, { want: bodyColor, id: canvasId || 'stage' });
+}
+
+// True if a hippo of this shape is drawn on the page's pet canvas now.
+export async function hippoShown(page: Page, shape: string, canvasId?: string): Promise<boolean> {
+  return (await lookAtStage(page, HIPPO_COLORS[shape], canvasId)).pet !== null;
+}
+
+// The top-left corner of a w by h area of the page with no button, text box, link, or chat
+// box anywhere on its edges or in its middle, so a drag there draws on the pet canvas.
+export async function emptyArea(page: Page, w: number, h: number): Promise<Spot> {
+  const spot = await page.evaluate(function (size) {
+    const blocked = function (x: number, y: number): boolean {
+      const el = document.elementFromPoint(x, y);
+      return !el || !!el.closest('button, input, select, textarea, a, .mm-chat');
+    };
+    for (let x = window.innerWidth - size.w - 30; x >= 20; x -= 40) {
+      for (let y = 40; y + size.h <= window.innerHeight - 40; y += 40) {
+        let clear = true;
+        for (let dx = 0; dx <= size.w && clear; dx += size.w / 4) {
+          for (let dy = 0; dy <= size.h && clear; dy += size.h / 4) {
+            if (blocked(x + dx, y + dy)) clear = false;
+          }
+        }
+        if (clear) return { x: x, y: y };
+      }
+    }
+    return null;
+  }, { w: w, h: h });
+  if (!spot) throw new Error('No empty area of ' + w + ' by ' + h + ' on the page');
+  return spot;
+}
+
+// Presses the mouse at one point, moves it in a few steps, and lets go at another.
+export async function dragMouse(page: Page, from: Spot, to: Spot): Promise<void> {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 5; i++) await page.mouse.move(from.x + (to.x - from.x) * i / 5, from.y + (to.y - from.y) * i / 5);
+  await page.mouse.up();
 }
 
 export function inside(p: Spot, area: Area): boolean {

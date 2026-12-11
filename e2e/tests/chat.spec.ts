@@ -3,7 +3,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import {
-  joinRoom, lookAtStage, messages, openRoomPage, pickHippo, reload, signUp, uniqueName, waitForMessage,
+  joinRoom, lookAtStage, messages, openRoomPage, pickHippo, reload, say, signUp, uniqueName, waitForMessage,
 } from './helpers';
 
 test.describe.configure({ mode: 'serial' });
@@ -19,13 +19,6 @@ const beaName = uniqueName('bea');
 const chatBox = (page: Page) => page.locator('.mm-chat');
 const chatInput = (page: Page) => page.locator('.mm-chat-form input');
 const chatNote = (page: Page) => page.locator('.mm-chat-note');
-
-// Types a line in the chat box and presses Enter, to everyone or to one person.
-async function say(page: Page, text: string, to?: string): Promise<void> {
-  await page.selectOption('.mm-chat-form select', to || '');
-  await chatInput(page).fill(text);
-  await chatInput(page).press('Enter');
-}
 
 // The chat box's spot, as its style says: left and bottom, in pixels.
 async function chatSpot(page: Page): Promise<string> {
@@ -133,12 +126,16 @@ test('dragging the hippo on the chat box moves it, and it cannot leave the scree
   expect(Math.abs(left - 312)).toBeLessThanOrEqual(2);
   expect(Math.abs(bottom - 212)).toBeLessThanOrEqual(2);
 
+  // Drag to the top-right corner of the window: that asks for a spot off the screen, since
+  // the grip is at the box's left end. (Firefox drops a mouse release far outside the window,
+  // so the drag stays inside it.)
   const grip2 = (await A.locator('.mm-chat-grip').boundingBox())!;
   await A.mouse.move(grip2.x + grip2.width / 2, grip2.y + grip2.height / 2);
   await A.mouse.down();
-  await A.mouse.move(grip2.x + 5000, grip2.y - 5000);
+  for (let i = 1; i <= 5; i++) await A.mouse.move(grip2.x + (1279 - grip2.x) * i / 5, grip2.y + (1 - grip2.y) * i / 5);
   await A.mouse.up();
   const box = (await chatBox(A).boundingBox())!;
+  expect(box.x + box.width, 'pulled back to the right edge').toBeGreaterThan(1280 - 40);
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.y).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(1280);

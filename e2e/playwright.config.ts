@@ -15,11 +15,15 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:' + PORT,
     // On a failure, keep a trace: open it with `npx playwright show-trace` to step through.
-    trace: 'retain-on-failure',
+    // No screenshots inside the trace: on Windows that file is sometimes gone before the trace
+    // is saved, which fails the test for no reason. A failure screenshot is still kept.
+    trace: { mode: 'retain-on-failure', screenshots: false, snapshots: true },
     screenshot: 'only-on-failure',
   },
+  // Every test runs in both browsers. To run one: npx playwright test --project=firefox
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'], viewport: { width: 1280, height: 800 } } },
   ],
   webServer: {
     command: 'node server.mjs',
