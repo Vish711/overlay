@@ -58,6 +58,12 @@ const drawBtn = mustEl('draw-obstacles');
 const homesBtn = mustEl('set-homes');
 const fillBtn = mustEl('fill-screen');
 const petList = mustEl('pet-list');
+// The page's three steps. Only one shows at a time.
+const viewAuth = mustEl('view-auth');
+const viewJoin = mustEl('view-join');
+const viewRoom = mustEl('view-room');
+const tabLogin = mustEl('tab-login');
+const tabSignup = mustEl('tab-signup');
 const stageCanvas = mustEl('stage') as HTMLCanvasElement;
 
 const remembered = loadState();
@@ -384,7 +390,18 @@ function keepAccount(token: string, userId: string, username: string): void {
   sendAccountBind();
 }
 
+// Sign in, then pick a room, then the room. The step follows the sign-in token
+// and the joined room, so a refresh lands back where you were.
+function showView(): void {
+  const signedIn = !!myToken;
+  const roomOpen = signedIn && !!joinedRoom;
+  viewAuth.hidden = signedIn;
+  viewJoin.hidden = !signedIn || roomOpen;
+  viewRoom.hidden = !roomOpen;
+}
+
 function showAccount(): void {
+  showView();
   const signedIn = !!myToken;
   accountSignedOut.hidden = signedIn;
   accountSignedIn.hidden = !signedIn;
@@ -407,8 +424,35 @@ function finishSignOut(): void {
   renderFriends([]);
   showAccount();
   showChatReady();
+  // Back to the Log in tab: that is what the next person wants first.
+  pickAuthTab(true);
   showNote(socketNotice('signed-out', ''));
 }
+
+// The card has two tabs. Only the chosen tab's button shows.
+function pickAuthTab(login: boolean): void {
+  tabLogin.classList.toggle('selected', login);
+  tabSignup.classList.toggle('selected', !login);
+  logInBtn.hidden = !login;
+  signUpBtn.hidden = login;
+  accountPass.autocomplete = login ? 'current-password' : 'new-password';
+  accountNote.textContent = '';
+}
+
+tabLogin.addEventListener('click', function () { pickAuthTab(true); });
+tabSignup.addEventListener('click', function () { pickAuthTab(false); });
+pickAuthTab(true);
+
+// Enter sends the form, so neither step needs the mouse.
+function onEnter(field: HTMLInputElement, run: () => void): void {
+  field.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') run();
+  });
+}
+onEnter(accountName, function () { accountPass.focus(); });
+onEnter(accountPass, function () { (logInBtn.hidden ? signUpBtn : logInBtn).click(); });
+onEnter(nameInput, function () { joinBtn.click(); });
+onEnter(roomInput, function () { joinBtn.click(); });
 
 logInBtn.addEventListener('click', function () { sendAccount('/api/login'); });
 signUpBtn.addEventListener('click', function () { sendAccount('/api/signup'); });
@@ -521,6 +565,7 @@ function renderFriends(users: Array<{ id: string; name: string }> | undefined): 
 }
 
 function describeRoom(): void {
+  showView();
   if (!joinedRoom) {
     roomInfo.textContent = '';
     return;

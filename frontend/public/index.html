@@ -270,88 +270,176 @@
     button.fullpage:hover { background: none; text-decoration: underline; transform: none; }
     /* Room for the chat box, which starts in the bottom-left corner. */
     .container { padding-bottom: 120px; }
+    /* The page has three steps: sign in, pick a room, then the room itself.
+       Only one section shows at a time, so there is one thing to do. */
+    section[hidden] { display: none; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .topbar .brand { justify-content: flex-start; }
+    .topbar .status { margin-top: 0; }
+    .account-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 8px 7px 16px;
+      margin-bottom: 12px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      box-shadow: var(--shadow);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .account-bar strong { color: var(--text); font-weight: 800; }
+    /* display:flex above would otherwise beat the browser's rule for [hidden]. */
+    .account-bar[hidden] { display: none; }
+    button.link-btn { flex: none; padding: 5px 14px; font-size: 13px; }
+    /* Two tabs, one visible action: Log in, or Create account. */
+    .tabs {
+      display: flex;
+      gap: 4px;
+      padding: 4px;
+      margin-bottom: 14px;
+      background: var(--field);
+      border-radius: 999px;
+    }
+    button.tab {
+      padding: 8px 12px;
+      border: none;
+      border-radius: 999px;
+      background: none;
+      color: var(--muted);
+      font-size: 13.5px;
+      box-shadow: none;
+    }
+    button.tab:hover { background: var(--rose-soft); transform: none; }
+    button.tab.selected { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
+    /* The server box is for development, so it stays folded away. */
+    details.advanced { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+    details.advanced summary {
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--muted);
+      list-style: none;
+    }
+    details.advanced summary::-webkit-details-marker { display: none; }
+    details.advanced summary:hover { color: var(--text); }
+    details.advanced input { margin-top: 10px; }
+    /* Notes sit under the header, so they read the same in every step. */
+    #note {
+      margin: 0 0 12px;
+      padding: 9px 16px;
+      border-radius: 14px;
+      background: var(--rose-soft);
+      min-height: 0;
+    }
+    #note:empty, #account-note:empty { display: none; }
   </style>
 </head>
 <body>
   <div class="container">
-    <div class="brand">
-      <canvas id="logo-canvas" width="64" height="64" aria-hidden="true"></canvas>
-      <h1>Motto<span>Motto</span></h1>
-    </div>
-    <p class="tagline">Tiny pixel hippos that wander your screen. Pick one, join a room, and say hi to your friends.</p>
-
-    <div class="card">
-      <h2>Account</h2>
-      <div id="account-signed-out">
-        <input id="account-name" placeholder="Username (3 to 20 letters, numbers, _)" maxlength="20" autocomplete="username" />
-        <input id="account-pass" type="password" placeholder="Password (at least 8 characters)" autocomplete="current-password" />
-        <div class="btn-row">
-          <button id="log-in" class="primary" type="button">Log in</button>
-          <button id="sign-up" type="button">Create account</button>
-        </div>
+    <header class="topbar">
+      <div class="brand">
+        <canvas id="logo-canvas" width="64" height="64" aria-hidden="true"></canvas>
+        <h1>Motto<span>Motto</span></h1>
       </div>
-      <div id="account-signed-in" hidden>
-        <div class="room-info">Signed in as <span id="account-who"></span>.</div>
-        <div class="btn-row">
-          <button id="sign-out" type="button">Sign out</button>
-        </div>
-      </div>
-      <div id="account-note" class="note"></div>
-    </div>
-
-    <div class="card">
-      <h2>Room</h2>
-      <input id="server" placeholder="Server (host:port)" />
-      <div class="btn-row" style="margin-bottom: 8px;">
-        <button id="use-server" type="button">Use this server</button>
-      </div>
-      <input id="name" placeholder="Your name" value="player" maxlength="20" />
-      <input id="room" placeholder="Room ID — blank makes a new one" maxlength="32" />
-      <div class="btn-row">
-        <button id="join" class="primary" type="button">Join room</button>
-        <button id="leave" type="button">Leave</button>
-      </div>
-      <div class="status">
+      <span class="status">
         <span class="dot" id="status-dot"></span>
         <span id="status">Disconnected</span>
-      </div>
-      <div id="room-info" class="room-info"></div>
-      <div id="note" class="note"></div>
-      <div class="btn-row" style="margin-top: 8px;">
-        <button id="fill-screen" type="button">Cover the screen</button>
-      </div>
-      <a class="fullpage" id="fullpage-link" href="/overlay" target="_blank">Open the overlay on another screen</a>
+      </span>
+    </header>
+
+    <div id="account-signed-in" class="account-bar" hidden>
+      <span>Signed in as <strong id="account-who"></strong></span>
+      <button id="sign-out" class="link-btn" type="button">Sign out</button>
     </div>
 
-    <div class="stage-wrap">
-      <canvas id="stage"></canvas>
-      <div id="stage-note" class="stage-note"></div>
-    </div>
+    <div id="note" class="note"></div>
 
-    <div class="card">
-      <h2>Online</h2>
-      <div id="friends" class="friend-list">
-        <span class="empty">Nobody in the room yet.</span>
+    <section id="view-auth">
+      <p class="tagline">Tiny pixel hippos that wander your screen. Pick one, join a room, and say hi to your friends.</p>
+      <div class="card">
+        <div id="account-signed-out">
+          <div class="tabs">
+            <button id="tab-login" class="tab selected" type="button">Log in</button>
+            <button id="tab-signup" class="tab" type="button">Create account</button>
+          </div>
+          <input id="account-name" placeholder="Username (3 to 20 letters, numbers, _)" maxlength="20" autocomplete="username" />
+          <input id="account-pass" type="password" placeholder="Password (at least 8 characters)" autocomplete="current-password" />
+          <div class="btn-row">
+            <button id="log-in" class="primary" type="button">Log in</button>
+            <button id="sign-up" class="primary" type="button" hidden>Create account</button>
+          </div>
+        </div>
+        <div id="account-note" class="note"></div>
       </div>
-    </div>
+    </section>
 
-    <div class="card">
-      <h2>Your pet</h2>
-      <p class="hint">Click a hippo to pick it. It floats over this whole window. In the chat box in the bottom-left corner (drag its hippo to move it), choose Everyone or one person. Type sit, come, run, or dance to give it commands. Anything else is a message your hippo says.</p>
-      <div id="pet-list" class="pet-grid"></div>
-      <div class="btn-row" style="margin-top: 10px;">
-        <button id="clear-pets" type="button">Hide my pet</button>
+    <section id="view-join" hidden>
+      <p class="tagline">Pick a name and a room. Share the room id, and whoever joins it sees your hippo.</p>
+      <div class="card">
+        <h2>Join a room</h2>
+        <input id="name" placeholder="Your name" value="player" maxlength="20" />
+        <input id="room" placeholder="Room ID &mdash; blank makes a new one" maxlength="32" />
+        <div class="btn-row">
+          <button id="join" class="primary" type="button">Join room</button>
+        </div>
+        <details class="advanced">
+          <summary>Use another server</summary>
+          <input id="server" placeholder="Server (host:port)" />
+          <div class="btn-row">
+            <button id="use-server" type="button">Use this server</button>
+          </div>
+        </details>
       </div>
-      <div class="btn-row" style="margin-top: 8px;">
-        <button id="hide-all" type="button">Hide all pets</button>
+    </section>
+
+    <section id="view-room" hidden>
+      <div class="card">
+        <h2>Room</h2>
+        <div id="room-info" class="room-info"></div>
+        <div class="btn-row" style="margin-top: 10px;">
+          <button id="leave" type="button">Leave room</button>
+          <button id="fill-screen" type="button">Cover the screen</button>
+        </div>
+        <a class="fullpage" id="fullpage-link" href="/overlay" target="_blank">Open the overlay on another screen</a>
       </div>
-      <p class="hint" style="margin-top: 8px; margin-bottom: 0;">Hide all pets clears every hippo from this screen only. Press H to toggle it. Your friends still see theirs.</p>
-      <div class="btn-row" style="margin-top: 8px;">
-        <button id="draw-obstacles" type="button">Draw obstacles</button>
-        <button id="set-homes" type="button">Set homes</button>
+
+      <div class="card">
+        <h2>Online</h2>
+        <div id="friends" class="friend-list">
+          <span class="empty">Nobody in the room yet.</span>
+        </div>
       </div>
-      <p class="hint" style="margin-top: 8px; margin-bottom: 0;">Obstacles are boxes that hippos will avoid. They are saved to your account, so they are still there after a refresh.</p>
-    </div>
+
+      <div class="card">
+        <h2>Your pet</h2>
+        <p class="hint">Click a hippo to pick it. It floats over this whole window. In the chat box in the bottom-left corner (drag its hippo to move it), choose Everyone or one person. Type sit, come, run, or dance to give it commands. Anything else is a message your hippo says.</p>
+        <div id="pet-list" class="pet-grid"></div>
+        <div class="btn-row" style="margin-top: 12px;">
+          <button id="clear-pets" type="button">Hide my pet</button>
+          <button id="hide-all" type="button">Hide all pets</button>
+        </div>
+        <p class="hint" style="margin: 8px 0 0;">Hide all pets clears every hippo from this screen only. Press H to toggle it. Your friends still see theirs.</p>
+        <div class="btn-row" style="margin-top: 12px;">
+          <button id="draw-obstacles" type="button">Draw obstacles</button>
+          <button id="set-homes" type="button">Set homes</button>
+        </div>
+        <p class="hint" style="margin: 8px 0 0;">Obstacles are boxes that hippos will avoid. They are saved to your account, so they are still there after a refresh.</p>
+      </div>
+    </section>
+  </div>
+
+  <div class="stage-wrap">
+    <canvas id="stage"></canvas>
+    <div id="stage-note" class="stage-note"></div>
   </div>
   <script type="module" src="/js/client.js"></script>
 </body>
