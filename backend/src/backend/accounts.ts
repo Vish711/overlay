@@ -15,8 +15,9 @@ export interface Account {
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,20}$/;
 
-// A sign-in token stops working after 30 days, and the person signs in again.
-const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+// A sign-in lasts one day. After that the person signs in again.
+// A copied token dies then too, or sooner when they sign in again.
+export const SESSION_MS = 24 * 60 * 60 * 1000;
 
 // Used when the username does not exist, so a wrong username takes as long
 // to refuse as a wrong password. Otherwise the delay would reveal which names exist.
@@ -38,12 +39,11 @@ export async function createAccount(store: Store, username: string, password: st
   if (!USERNAME_PATTERN.test(username)) {
     throw new Error('Usernames are 3 to 20 letters, numbers, or underscores.');
   }
-  const lengthProblem = passwordError(password);
+  // Length, the username, MottoMotto, and easy guesses.
+  // The page uses this same check, so the sentence matches.
+  // We do not ask for a password hint or a security question.
+  const lengthProblem = passwordError(password, username);
   if (lengthProblem) throw new Error(lengthProblem);
-  // The password cannot be the username. Capitals do not make them different.
-  if (password.toLowerCase() === username.toLowerCase()) {
-    throw new Error('The password cannot be the username.');
-  }
   if (await store.findAccountByName(username)) throw new Error('That username is taken.');
 
   const id = randomUUID();
@@ -82,7 +82,9 @@ export async function checkLogin(store: Store, username: string, password: strin
 }
 
 // Makes a sign-in token for an account. The browser keeps it and sends it when it joins.
+// One sign-in per account. Any token from before this one stops working.
 export async function createSession(store: Store, accountId: string): Promise<string> {
+  await store.deleteSessionsFor(accountId);
   const token = randomBytes(32).toString('hex');
   await store.insertSession(token, accountId, Date.now());
   return token;

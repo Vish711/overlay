@@ -14,6 +14,7 @@
 
 import { cellKey, isBlocked, neighbors, type Grid } from './grid.js';
 import { planAll, type PlanBudget } from './cbs.js';
+import { startCells } from './starts.js';
 import { wanderRoute } from './wander.js';
 import type { Cell, Pet, Plan } from './types.js';
 
@@ -35,6 +36,9 @@ export interface RoundPet {
   ownSlot: number;     // the slot of this pet's own home
   slot: number;        // the slot of the home it is at now
   roundsAway: number;  // rounds since it was last at its own home
+  // The square the pet is on when that isn't its home's square (see starts.ts). Without it,
+  // the pet is at its home.
+  at?: Cell;
 }
 
 export interface RoundResult {
@@ -125,12 +129,12 @@ function pickDestinations(
   grid: Grid,
   pets: RoundPet[],
   homes: HomeSpot[],
-  cellOf: Map<number, Cell>,
+  starts: Map<string, Cell>,
   rng: () => number
 ): Picks {
   const reach = new Map<string, Set<string>>();
   for (const pet of pets) {
-    const start = cellOf.get(pet.slot);
+    const start = starts.get(pet.id);
     reach.set(pet.id, start ? reachableFrom(grid, start) : new Set<string>());
   }
 
@@ -157,15 +161,17 @@ export function runRound(
     cellOf.set(home.slot, home.cell);
   }
 
-  const picks = pickDestinations(grid, pets, homes, cellOf, rng);
+  // Where each pet starts: its home, or the square it is on (starts.ts).
+  const starts = startCells(grid, pets, cellOf);
+  const picks = pickDestinations(grid, pets, homes, starts, rng);
 
   // Only pets with a home are planned against the homes.
   const plannerPets: Pet[] = pets
-    .filter(function (pet) { return picks.destinations.has(pet.id); })
+    .filter(function (pet) { return picks.destinations.has(pet.id) && starts.has(pet.id); })
     .map(function (pet) {
       return {
         id: pet.id,
-        start: cellOf.get(pet.slot)!,
+        start: starts.get(pet.id)!,
         goal: cellOf.get(picks.destinations.get(pet.id)!)!,
       };
     });
@@ -178,8 +184,7 @@ export function runRound(
   // Each wandering pet walks free squares for the whole budget, avoiding the routes already planned.
   const plan: Plan = new Map(planned);
   for (const id of picks.wanderers) {
-    const pet = pets.find(function (p) { return p.id === id; })!;
-    const start = cellOf.get(pet.slot);
+    const start = starts.get(id);
     if (!start) continue;
     plan.set(id, wanderRoute(grid, start, plan, budget.maxTick, rng));
   }

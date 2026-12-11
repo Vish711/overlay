@@ -8,6 +8,7 @@ install:
 	cd frontend && npm install
 	cd backend && npm install
 	cd desktop && npm install
+	cd e2e && npm install && npx playwright install chromium
 
 test: test-shared test-backend test-frontend
 
@@ -20,14 +21,9 @@ test-backend:
 test-frontend:
 	cd frontend && npm test
 
-# Browser tests. They need the Playwright browsers:
-#   cd frontend && npx playwright install chromium
-# Both builds run first: the test server is the built backend, and it serves
-# the built browser code.
+# Browser tests (Playwright). Slower than the others, so not part of `make test`.
 test-e2e:
-	cd backend && npm run build
-	cd frontend && npm run build
-	cd frontend && npx playwright test
+	cd e2e && npm test
 
 run:
 	cd backend && npm start

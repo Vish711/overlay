@@ -419,8 +419,8 @@
           </div>
           <label class="sr-only" for="account-name">Username, 3 to 20 letters, numbers, or underscore</label>
           <input id="account-name" placeholder="Username (3 to 20 letters, numbers, _)" maxlength="20" autocomplete="username" />
-          <label class="sr-only" for="account-pass">Password, at least 8 characters</label>
-          <input id="account-pass" type="password" placeholder="Password (at least 8 characters)" autocomplete="current-password" />
+          <label class="sr-only" for="account-pass">Password, 8 or more characters, a phrase is fine</label>
+          <input id="account-pass" type="password" placeholder="Password (8 or more characters, a phrase is fine)" autocomplete="current-password" />
           <div class="btn-row">
             <button id="log-in" class="primary" type="button">Log in</button>
             <button id="sign-up" class="primary" type="button" hidden>Create account</button>
@@ -436,8 +436,8 @@
         <h2 tabindex="-1" id="join-heading">Join a room</h2>
         <label class="sr-only" for="name">Your name</label>
         <input id="name" placeholder="Your name" value="player" maxlength="20" />
-        <label class="sr-only" for="room">Room ID, 4 to 32 letters, numbers, or dashes. Leave it blank for a new room.</label>
-        <input id="room" placeholder="Room ID &mdash; blank makes a new one" maxlength="32" />
+        <label class="sr-only" for="room">Room ID. Leave it blank for a new room, or paste an id someone shared with you.</label>
+        <input id="room" placeholder="Blank for a new room, or paste a room id" maxlength="32" />
         <div class="btn-row">
           <button id="join" class="primary" type="button">Join room</button>
         </div>

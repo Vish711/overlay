@@ -20,6 +20,7 @@ import { drawPet, frameCount, PETS } from '../../shared/sprites.js';
 import type { Animal } from '../../shared/sprites.js';
 import { loadState, updateState, watchSave } from '../../shared/save.js';
 import { serverPageUrl, socketUrl } from '../../shared/server-url.js';
+import { rememberLine, spamNote } from '../../shared/chat.js';
 import { passwordError, roomIdError } from '../../shared/limits.js';
 import { accountFailureText, socketNotice } from '../../shared/security-notes.js';
 import type { Pet, RoomMessage } from '../../shared/types.js';
@@ -149,6 +150,8 @@ if (remembered && remembered.shape) {
     if (pets[i].shape === remembered.shape) chosen = pets[i];
   }
 }
+// The circle starts as the hippo they picked last time. Snoozy, if they never picked one.
+if (chat) chat.setHippo(chosen.shape);
 
 const stage = attach(stageCanvas, {
   note: mustEl('stage-note'),
@@ -388,8 +391,10 @@ async function sendAccount(path: string): Promise<void> {
     accountNote.textContent = 'Type a username and password.';
     return;
   }
-  // Too short or too long: say so here, and do not send it. A signed-in person stays signed in.
-  const lengthProblem = passwordError(password);
+  // Sign-up checks the whole password. Log-in only checks the length, so an old
+  // password still works. A problem is shown here and nothing is sent.
+  // A signed-in person stays signed in.
+  const lengthProblem = path === '/api/signup' ? passwordError(password, username) : passwordError(password);
   if (lengthProblem) {
     accountNote.textContent = lengthProblem;
     showNote(lengthProblem);
@@ -579,6 +584,8 @@ function showPet(text: string, to?: string): boolean {
 
 function choosePet(pet: Animal): void {
   chosen = pet;
+  // This page's circle follows the pick. The desktop circle hears the save, below.
+  if (chat) chat.setHippo(pet.shape);
   if (petHidden) setPetHidden(false);
   markSelected();
   updateState({
@@ -590,6 +597,10 @@ function choosePet(pet: Animal): void {
   if (inRoom()) showPet('');
 }
 
+// The last two lines this page sent. The server checks too, so skipping the page
+// does not get the line into the room.
+const said: string[] = [];
+
 // Sends one line from the chat box, here or on the desktop overlay. A line can go
 // only to someone who is in the room now; anything else goes to everyone.
 function sendText(text: string, to: string): boolean {
@@ -597,8 +608,16 @@ function sendText(text: string, to: string): boolean {
     showNote('Type a line for your pet to say.');
     return false;
   }
+  // The same line, a mashed line, or two links. Shown here, and nothing is sent.
+  // This window stays in the room.
+  const spam = spamNote(text, said);
+  if (spam) {
+    showNote(spam);
+    return false;
+  }
   const target = to && to !== myId && roomPeople.some(function (user) { return user.id === to; }) ? to : '';
   if (showPet(text, target)) {
+    rememberLine(said, text);
     showNote(chosen.name + ' is saying it. ' + sendToNote(target));
     return true;
   }
@@ -728,6 +747,7 @@ function onMessage(msg: RoomMessage): void {
       shape: chosen.shape
     });
     describeRoom();
+    said.length = 0;
     showNote('');
     showChatReady();
     // A reconnect to the same room keeps the history. A different room starts over.
@@ -770,9 +790,14 @@ function onMessage(msg: RoomMessage): void {
     addLogLine(msg.user.name + ' left the room.', 'event');
   }
   if (msg.type === 'error') showNote(socketNotice('error', msg.text));
-  // The server deleted the token. Clear this page too, unless a newer sign-in already happened.
+  // The server deleted this token. Clear the page when it still holds that token.
+  // A newer sign-in on this page has a different token, so it stays signed in.
   if (msg.type === 'signed-out') {
-    if (expectSignedOut || !myToken) finishSignOut();
+    if (msg.token && myToken && msg.token !== myToken) {
+      expectSignedOut = false;
+      return;
+    }
+    if (expectSignedOut || !myToken || (msg.token && msg.token === myToken)) finishSignOut();
     expectSignedOut = false;
   }
   // The server's list of this account's boxes, sent on join and after every change.
@@ -785,7 +810,7 @@ function onMessage(msg: RoomMessage): void {
 
 joinBtn.addEventListener('click', function () {
   const typed = roomInput.value.trim();
-  // A bad room id is shown here, and this window stays in the room it already joined.
+  // A word, or an id we were not given, is shown here. This window stays in its room.
   const idProblem = roomIdError(typed);
   if (idProblem) {
     showNote(idProblem);
@@ -797,6 +822,7 @@ joinBtn.addEventListener('click', function () {
 leaveBtn.addEventListener('click', function () {
   if (!inRoom()) return;
   sendJson({ type: 'leave' });
+  said.length = 0;
   joinedRoom = null;
   stage.session.roomId = null;
   stage.session.pets = [];

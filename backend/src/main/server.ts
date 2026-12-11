@@ -23,15 +23,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { actionFromText } from '../../../shared/actions.js';
-import { allowLine, cleanChatText } from '../../../shared/chat.js';
-import { addOneTry, MAX_ROOMS, roomIdError, tooManyRooms, waitMessage } from '../../../shared/limits.js';
+import { allowLine, cleanChatText, rememberLine, spamNote } from '../../../shared/chat.js';
+import { addOneTry, MAX_ROOMS, roomIdError, roomKey, tooManyRooms, waitMessage } from '../../../shared/limits.js';
+import { makeRoomId } from '../../../shared/room-id.js';
+import { pageHeaders } from '../../../shared/page-headers.js';
 import type { PetNote, RoomMessage } from '../../../shared/types.js';
 import { openFirestoreStore } from '../backend/firestore-store.js';
 import type { Store } from '../backend/store.js';
 import { createAccount, checkLogin, createSession, accountForToken } from '../backend/accounts.js';
 import { checkBox, listBoxes, addBox, updateBox, removeBox, clearBoxes } from '../backend/boxes.js';
 import { checkHome, listHomes, setHome, HOME_SLOTS } from '../backend/homes.js';
-import { advancePets, type RoundPet } from '../backend/planner/rounds.js';
+import type { RoundPet } from '../backend/planner/rounds.js';
+import { afterRound, stopPartway } from '../backend/round-state.js';
+import type { Plan } from '../backend/planner/types.js';
 import { checkScreen, homeSlots, homesShortMessage, planRound, routesOf, RETRY_MS, syncPets, TICK_MS, type Screen } from '../backend/world.js';
 
 export const DEFAULT_PORT = 55556;
@@ -120,6 +124,8 @@ interface PersonSocket extends WebSocket {
   userName: string | null;
   // The account this window signed in with. Null for a window that has not signed in.
   accountId: string | null;
+  // The sign-in token this window sent. A new sign-in forgets it.
+  token?: string;
   ip: string;
   joinedAt: number;
   // The window's size in pixels, sent on sign-in. The round planner needs it.
@@ -129,10 +135,15 @@ interface PersonSocket extends WebSocket {
   // The timer that starts the next round.
   roundTimer?: ReturnType<typeof setTimeout>;
   roundGen?: number;   // bumped when rounds stop, so a round still in progress can tell it is stale
+  // The routes last sent to this window, when, and the pets as that round started. If a box
+  // changes partway through, the next round starts each pet from where it is on these routes.
+  lastRound?: { plan: Plan; sentAt: number; before: RoundPet[] };
   // The last home warning sent to this window, so it isn't repeated every round.
   homeAlert?: string;
   // When this window's recent chat lines were sent, for the flood limit.
   lineTimes?: number[];
+  // The last two lines this window sent, for the spam check. Cleared on a new room.
+  recentLines?: string[];
 }
 
 interface Member {
@@ -189,7 +200,7 @@ export function createOverlayServer(options?: { store?: Store; pairByIp?: boolea
     try {
       handleRequest(req, res, server, world);
     } catch (err) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.writeHead(400, pageHeaders('text/plain'));
       res.end('Bad request');
     }
   });
@@ -261,6 +272,11 @@ async function handleMessage(world: World, ws: PersonSocket, msg: RoomMessage): 
     await handleAccount(world, ws, msg);
     return;
   }
+  // A copied token dies when they sign in again. A window still holding it is told,
+  // and it leaves the room. The next message also checks, in case this one was already queued.
+  if (msg.type === 'home-set' || msg.type === 'box-add' || msg.type === 'box-update' || msg.type === 'box-remove' || msg.type === 'box-clear' || msg.type === 'pet' || msg.type === 'send' || msg.type === 'remove') {
+    if (!(await signInStillThere(world, ws))) return;
+  }
   if (msg.type === 'home-set') {
     await handleHome(world, ws, msg);
     return;
@@ -292,6 +308,7 @@ async function joinOverlay(world: World, ws: PersonSocket, msg: RoomMessage): Pr
   // An overlay that sends a sign-in token also gets that account's boxes.
   const account = await accountForToken(world.store, String(msg.token || ''));
   if (account) {
+    ws.token = String(msg.token || '');
     setAccount(world, ws, account.id);
     await sendBoxes(world, ws);
     await sendHomes(world, ws);
@@ -325,19 +342,24 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
     send(ws, { type: 'error', text: 'Sign in before you join a room.' });
     return;
   }
-  // A typed room id has to be long enough to guess. A blank one lets the server pick.
+  // A blank box asks for a new room. A pasted id has to be one we handed out.
   // Say no before leaving the room they are already in.
-  const typed = String(msg.roomId || '').trim();
+  const typed = roomKey(msg.roomId);
   const idProblem = roomIdError(typed);
   if (idProblem) {
     send(ws, { type: 'error', text: idProblem });
     return;
   }
-  const roomId = typed || ('room-' + shortId());
+  const before = typed ? world.rooms.get(typed) : undefined;
+  // Pasting an id does not create a room. A guess of a closed room stops here.
+  if (typed && !before) {
+    send(ws, { type: 'error', text: 'That room is not open.' });
+    return;
+  }
+  const roomId = typed || freshRoomId(world);
 
   // One account, one window per room. A window that closed without saying
   // goodbye has already left the room, so the new window replaces it.
-  const before = world.rooms.get(roomId);
   const existing = before ? before.members.get(account.id) : undefined;
   if (existing && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
     send(ws, { type: 'error', text: 'You are already in this room in another window.' });
@@ -371,6 +393,7 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
   ws.role = 'client';
   ws.joinedAt = Date.now();
   ws.userName = account.username;
+  ws.token = String(msg.token || '');
   setAccount(world, ws, account.id);
 
   const room = ensureRoom(world, roomId);
@@ -380,6 +403,8 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
   }
   ws.userId = account.id;
   ws.roomId = roomId;
+  // A new room starts the spam check over, so an old line can be said again.
+  ws.recentLines = [];
   room.members.set(account.id, { ws: ws, id: account.id, name: account.username, role: 'client' });
 
   send(ws, { type: 'joined', roomId: roomId, userId: account.id, name: account.username });
@@ -396,6 +421,7 @@ async function joinClient(world: World, ws: PersonSocket, msg: RoomMessage): Pro
 
 function leave(world: World, ws: PersonSocket): void {
   stopRounds(ws);
+  ws.recentLines = [];
   if (!ws.roomId || !world.rooms.has(ws.roomId)) {
     ws.roomId = null;
     return;
@@ -421,6 +447,9 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
   const text = clip(msg.text, 80);
   const room = world.rooms.get(ws.roomId);
   if (!room) return;
+  // A repeated line, a mashed line, or two links is told only to the sender.
+  // They stay in the room, and the line is not counted toward the flood limit.
+  if (text && blockSpam(ws, text)) return;
   if (text && !allowChatLine(ws)) return;
 
   // A line can name one person. Anyone else in the room does not receive it.
@@ -467,6 +496,8 @@ function handlePet(world: World, ws: PersonSocket, msg: RoomMessage): void {
     return;
   }
 
+  if (!ws.recentLines) ws.recentLines = [];
+  rememberLine(ws.recentLines, text);
   const action = actionFromText(text);
   // One roll for this line, for the hippo that person selected. Every screen uses it,
   // so friends see the same move. The picture shows on about half of those lines.
@@ -507,7 +538,10 @@ function handleChat(world: World, ws: PersonSocket, msg: RoomMessage): void {
   if (!ws.roomId || !ws.userId || !world.rooms.has(ws.roomId)) return;
   const text = clip(msg.text, 200);
   if (!text) return;
+  if (blockSpam(ws, text)) return;
   if (!allowChatLine(ws)) return;
+  if (!ws.recentLines) ws.recentLines = [];
+  rememberLine(ws.recentLines, text);
   broadcast(world, ws.roomId, {
     type: 'send',
     text: text,
@@ -546,8 +580,13 @@ function handleRemove(world: World, ws: PersonSocket, msg: RoomMessage): void {
 async function handleLogout(world: World, ws: PersonSocket, msg: RoomMessage): Promise<void> {
   const token = String(msg.token || '');
   const account = await accountForToken(world.store, token);
-  if (account) await world.store.deleteSession(token);
-  send(ws, { type: 'signed-out' });
+  if (account) {
+    await world.store.deleteSession(token);
+    // Every window that joined with this sign-in, including a copy, is told.
+    dropAccount(world, account.id);
+  }
+  // This window may not have joined a room, so it still needs the same answer.
+  send(ws, { type: 'signed-out', token: token });
 }
 
 // Ties this window to a signed-in person, whether or not it is in a room.
@@ -557,6 +596,7 @@ async function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): 
   const token = String(msg.token || '');
   if (!token) {
     stopRounds(ws);
+    ws.token = '';
     untrackSocket(world, ws);
     return;
   }
@@ -565,6 +605,7 @@ async function handleAccount(world: World, ws: PersonSocket, msg: RoomMessage): 
     send(ws, { type: 'error', text: 'Sign in again.' });
     return;
   }
+  ws.token = token;
   setAccount(world, ws, account.id);
   await sendBoxes(world, ws);
   await sendHomes(world, ws);
@@ -615,6 +656,7 @@ async function handleBox(world: World, ws: PersonSocket, msg: RoomMessage): Prom
     return;
   }
   await sendBoxesToAccount(world, accountId);
+  replanAccount(world, accountId);
 }
 
 // Records which account a window belongs to.
@@ -627,6 +669,34 @@ function setAccount(world: World, ws: PersonSocket, accountId: string): void {
     world.accountSockets.set(accountId, sockets);
   }
   sockets.add(ws);
+}
+
+// The token this window signed in with is gone. Tell it, and take it out of the room.
+// The page clears itself only when it still has this same token.
+function dropSocket(world: World, ws: PersonSocket): void {
+  const token = ws.token || '';
+  if (ws.role === 'overlay') send(ws, { type: 'watching', roomId: null });
+  send(ws, { type: 'signed-out', token: token });
+  leave(world, ws);
+  untrackSocket(world, ws);
+  ws.token = '';
+}
+
+// Every open window for this account. A new sign-in and a sign-out both call this.
+function dropAccount(world: World, accountId: string): void {
+  const sockets = world.accountSockets.get(accountId);
+  if (!sockets) return;
+  const list = Array.from(sockets);
+  for (let i = 0; i < list.length; i++) dropSocket(world, list[i]);
+}
+
+// A window may keep talking only while its token is still the current sign-in.
+async function signInStillThere(world: World, ws: PersonSocket): Promise<boolean> {
+  if (!ws.accountId) return true;
+  const account = await accountForToken(world.store, ws.token || '');
+  if (account && account.id === ws.accountId) return true;
+  dropSocket(world, ws);
+  return false;
 }
 
 function untrackSocket(world: World, ws: PersonSocket): void {
@@ -651,7 +721,36 @@ function stopRounds(ws: PersonSocket): void {
   if (ws.roundTimer) clearTimeout(ws.roundTimer);
   ws.roundTimer = undefined;
   ws.pets = undefined;
+  ws.lastRound = undefined;
   ws.homeAlert = undefined;
+}
+
+// A box changed, so the routes this window is walking may cross it. Stop the round now and
+// plan a new one that starts every pet from where it is on its route at this moment. A pet
+// the box now covers starts from the closest free square, and the browser poofs it there.
+// Does nothing for a window whose rounds are not running.
+function replanNow(world: World, ws: PersonSocket): void {
+  if (!ws.roomId || !ws.accountId || !ws.screen) return;
+  if (!ws.roundTimer && !ws.lastRound) return;
+  if (ws.pets && ws.lastRound) {
+    const tick = Math.floor((Date.now() - ws.lastRound.sentAt) / TICK_MS);
+    ws.pets = stopPartway(ws.lastRound.before, ws.pets, ws.lastRound.plan, tick);
+  }
+  // A round still being planned would start from the old spots, so make it stale.
+  ws.roundGen = (ws.roundGen || 0) + 1;
+  if (ws.roundTimer) clearTimeout(ws.roundTimer);
+  ws.roundTimer = undefined;
+  runRoundSafely(world, ws);
+}
+
+// Plans again for every window of this account that is walking rounds. Each window plans
+// with its own account's boxes, so only this account's windows are affected.
+function replanAccount(world: World, accountId: string): void {
+  const sockets = world.accountSockets.get(accountId);
+  if (!sockets) return;
+  for (const ws of sockets) {
+    if (ws.readyState === WebSocket.OPEN) replanNow(world, ws);
+  }
 }
 
 // Plans one round for this window, sends it, and schedules the next round.
@@ -695,8 +794,9 @@ async function runRoundFor(world: World, ws: PersonSocket): Promise<void> {
     return;
   }
 
-  // The round ran, so every pet is now at its destination.
-  ws.pets = advancePets(pets, result.destinations);
+  // The round ran, so every pet is now at its destination, or where its walk ended.
+  ws.pets = afterRound(pets, result);
+  ws.lastRound = { plan: result.plan, sentAt: Date.now(), before: pets };
   send(ws, {
     type: 'round',
     round: { tickMs: TICK_MS, endTick: result.endTick, routes: routesOf(result.plan) }
@@ -772,7 +872,9 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, w
       }
       const account = await createAccount(world.store, username, password);
       if (world.limitSignups) noteSignup(ip);
-      sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
+      const token = await createSession(world.store, account.id);
+      dropAccount(world, account.id);
+      sendJson(res, 200, { token: token, userId: account.id, username: account.username });
       return;
     }
     // Five wrong passwords pause this username. The next try is refused for a minute.
@@ -788,7 +890,10 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, w
       return;
     }
     clearLoginFailures(username);
-    sendJson(res, 200, { token: await createSession(world.store, account.id), userId: account.id, username: account.username });
+    // The new token replaces the old one. A window still holding the old one is signed out.
+    const token = await createSession(world.store, account.id);
+    dropAccount(world, account.id);
+    sendJson(res, 200, { token: token, userId: account.id, username: account.username });
   } catch (err) {
     sendJson(res, 400, { error: (err as Error).message });
   }
@@ -814,7 +919,7 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 }
 
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.writeHead(status, pageHeaders('application/json'));
   res.end(JSON.stringify(data));
 }
 
@@ -1027,7 +1132,7 @@ export function normalizeIp(address: string | undefined): string {
 }
 
 function cleanRoomId(value: string | null | undefined): string {
-  const text = String(value || '').trim();
+  const text = roomKey(value);
   if (!text || roomIdError(text)) return '';
   return text;
 }
@@ -1055,6 +1160,16 @@ function clip(value: string | undefined, max: number): string {
   return cleanChatText(value, max);
 }
 
+// The same line three times, a line of one character, or two links.
+// Only the sender is told. They stay in the room, and the line is not sent.
+function blockSpam(ws: PersonSocket, text: string): boolean {
+  if (!ws.recentLines) ws.recentLines = [];
+  const note = spamNote(text, ws.recentLines);
+  if (!note) return false;
+  send(ws, { type: 'error', text: note });
+  return true;
+}
+
 // The chat box is on top of everyone's screen, so one window may not fill it. Lines over
 // the limit are dropped, and only the sender is told.
 function allowChatLine(ws: PersonSocket): boolean {
@@ -1070,6 +1185,13 @@ function titleShape(shape: string): string {
 
 function shortId(): string {
   return Math.random().toString(36).slice(2, 8);
+}
+
+// A brand new room name. If the one we just made is already open, make another.
+function freshRoomId(world: World): string {
+  let id = makeRoomId();
+  while (world.rooms.has(id)) id = makeRoomId();
+  return id;
 }
 
 export function lanAddresses(): string[] {
@@ -1104,7 +1226,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, serv
       // LAN addresses mean nothing on a hosted server, so the page shows no hint there.
       addresses: onFly() ? [] : lanAddresses()
     });
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.writeHead(200, pageHeaders('application/json'));
     res.end(body);
     return;
   }
@@ -1130,12 +1252,12 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, serv
   }
 
   if (url === '/favicon.ico') {
-    res.writeHead(204);
+    res.writeHead(204, pageHeaders());
     res.end();
     return;
   }
 
-  res.writeHead(404, { 'Content-Type': 'text/plain' });
+  res.writeHead(404, pageHeaders('text/plain'));
   res.end('Not found');
 }
 
@@ -1145,13 +1267,13 @@ function sendFromDir(res: http.ServerResponse, rootDir: string, relativeUrl: str
   const root = path.resolve(rootDir);
   const filePath = path.resolve(rootDir, relativeUrl);
   if (filePath !== root && filePath.indexOf(root + path.sep) !== 0) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.writeHead(403, pageHeaders('text/plain'));
     res.end('Forbidden');
     return;
   }
   const ext = path.extname(filePath).toLowerCase();
   if (ext !== '.js' && ext !== '.css' && ext !== '.html') {
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.writeHead(404, pageHeaders('text/plain'));
     res.end('Not found');
     return;
   }
@@ -1161,7 +1283,7 @@ function sendFromDir(res: http.ServerResponse, rootDir: string, relativeUrl: str
 function sendFile(res: http.ServerResponse, filePath: string): void {
   fs.readFile(filePath, function (err, data) {
     if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.writeHead(404, pageHeaders('text/plain'));
       res.end('Not found');
       return;
     }
@@ -1171,10 +1293,7 @@ function sendFile(res: http.ServerResponse, filePath: string): void {
       '.js': 'text/javascript; charset=utf-8',
       '.css': 'text/css; charset=utf-8'
     };
-    res.writeHead(200, {
-      'Content-Type': types[ext] || 'application/octet-stream',
-      'Cache-Control': 'no-store'
-    });
+    res.writeHead(200, pageHeaders(types[ext] || 'application/octet-stream'));
     res.end(data);
   });
 }

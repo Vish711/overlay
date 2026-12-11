@@ -22,6 +22,9 @@ export interface Store {
 
   insertSession(token: string, accountId: string, createdAt: number): Promise<void>;
   findSession(token: string): Promise<{ accountId: string; createdAt: number } | null>;
+  // Forgets every sign-in for this account. A new sign-in calls this first,
+  // so a copied token from before stops working.
+  deleteSessionsFor(accountId: string): Promise<void>;
   // Forgets a sign-in token. Sign-out calls this, so a copied token stops working.
   deleteSession(token: string): Promise<void>;
 

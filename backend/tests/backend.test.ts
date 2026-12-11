@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openMemoryStore } from './memory-store.js';
-import { createAccount, checkLogin, createSession, accountForToken } from '../src/backend/accounts.js';
+import { createAccount, checkLogin, createSession, accountForToken, SESSION_MS } from '../src/backend/accounts.js';
 import { addBox, listBoxes, updateBox, removeBox, clearBoxes, MAX_BOXES } from '../src/backend/boxes.js';
 import { checkHome, listHomes, setHome } from '../src/backend/homes.js';
 
@@ -41,6 +41,17 @@ test('the password itself is not stored', async function () {
   assert.ok(row);
   assert.ok(!row.passwordHash.includes('correct horse'));
   assert.ok(!row.passwordSalt.includes('correct horse'));
+});
+
+test('a new sign-in replaces the old token, and a day-old token stops working', async function () {
+  const db = fresh();
+  const account = await createAccount(db, 'mohamed', 'correct horse');
+  const first = await createSession(db, account.id);
+  const second = await createSession(db, account.id);
+  assert.equal(await accountForToken(db, first), null);
+  assert.equal((await accountForToken(db, second))?.id, account.id);
+  await db.insertSession('old-token', account.id, Date.now() - SESSION_MS - 1000);
+  assert.equal(await accountForToken(db, 'old-token'), null);
 });
 
 test('a sign-in token leads back to its account, and a fake token does not', async function () {

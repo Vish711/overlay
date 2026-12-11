@@ -1,12 +1,11 @@
-// The full-screen overlay page. In the desktop app this is the clear window
-// that floats above everything; in a browser it is a second tab.
+// The full-screen overlay page. In the desktop app this is the clear window that
+// floats above everything; in a browser it is a second tab.
 
 import { expect, test } from '@playwright/test';
-import { joinRoom, signUp } from './helpers.js';
+import { startInRoom } from './steps';
 
 test('the overlay page opens with its own controls', async ({ page, context }) => {
-  await signUp(page);
-  await joinRoom(page);
+  await startInRoom(page, 'ovl');
 
   const overlay = await context.newPage();
   await overlay.goto('/overlay');
@@ -19,14 +18,12 @@ test('the overlay page opens with its own controls', async ({ page, context }) =
 });
 
 test('the room page offers a link to the overlay', async ({ page }) => {
-  await signUp(page);
-  await joinRoom(page);
+  await startInRoom(page, 'ovllink');
   await expect(page.locator('#fullpage-link')).toHaveAttribute('href', '/overlay');
 });
 
 test('the overlay hides and shows the pets on its own screen', async ({ page, context }) => {
-  await signUp(page);
-  await joinRoom(page);
+  await startInRoom(page, 'ovlhide');
 
   const overlay = await context.newPage();
   await overlay.goto('/overlay');

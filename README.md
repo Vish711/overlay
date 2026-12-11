@@ -36,12 +36,25 @@ The desktop app opens a room window and a transparent overlay that stays above o
 
 Boxes and homes are saved to your account, so you need to be signed in to use them. The overlay follows the room you joined with the same account, so sign in before opening it.
 
+## Accessibility
+
+- **Chat history.** Every line said in the room, plus who joined and left, as
+  text. A screen reader reads new entries on its own.
+- **Voice mode.** The button in the header reads the room out loud, and says
+  what a box is for when you tab into it. It starts off, so it does not talk
+  over a screen reader. Passwords are never read back.
+- Every box has a label, the steps announce themselves, and the pet layer is
+  marked as decoration, since the chat history carries the same words.
+
 ## Commands
 
 ```bash
 make install        # install dependencies in each folder
 make test           # the tests that need no extra setup
-make test-e2e       # browser tests, after the one-time setup below
+make test-shared    # shared logic
+make test-backend   # planner, storage, and server
+make test-frontend  # type check of the browser code
+make test-e2e       # browser tests: the real page in Chromium (see e2e/README.md)
 ```
 
 ## Tests
@@ -54,11 +67,10 @@ reach Firestore or need the key file.
 | Shared logic | `make test-shared` | `shared/tests/` |
 | Backend | `make test-backend` | `backend/tests/` |
 | Frontend types | `make test-frontend` | `frontend/` |
-| Browser, end to end | `make test-e2e` | `frontend/tests/` |
+| Browser, end to end | `make test-e2e` | `e2e/tests/` |
 
 `make test` runs the first three. The browser tests are separate because they
-need Chromium downloaded, so a teammate can clone the repo and run `make test`
-with nothing else installed.
+need Chromium downloaded; `make install` fetches it.
 
 ### Backend
 
@@ -78,11 +90,10 @@ database and nothing touches the cloud.
 **Frontend types** is `tsc --noEmit` over the browser code. It catches wrong
 message shapes and missing cases, but it runs nothing.
 
-**Browser** drives a real Chromium against a real server. `tests/start-test-server.mjs`
-starts the backend with the same in-memory store and fills it with the mock data
-in `tests/fixtures.mjs`, so one account already has obstacles and homes saved and
-the tests can sign in to it instead of building that state by hand. The tests run
-one at a time, because they share that one server's rooms.
+**Browser** drives a real Chromium against a real server, started by
+`e2e/server.mjs` with the same in-memory store, so these tests never reach
+Firestore either. They run one at a time, because they share that one server's
+rooms. `e2e/README.md` has the details.
 
 What the browser tests cover:
 
@@ -91,18 +102,12 @@ What the browser tests cover:
 - rooms: joining, leaving, a bad room id, and the list of who is online
 - pets: picking one, hiding yours, hiding all, and the `H` key
 - obstacles and homes: the two modes, drawing a box, and a saved box coming back
-- the chat box: when it opens, and where a line goes
+- the chat box, hippo reactions, and the poof when a box goes
 - two people in one room, seeing each other arrive and leave
 - the overlay page and its own controls
+- labels, live regions, the chat history, and voice mode
 
-First run, once per machine:
-
-```bash
-cd frontend && npm install && npx playwright install chromium
-```
-
-Then `make test-e2e` from the repo root. Add `--ui` for Playwright's viewer:
-`cd frontend && npx playwright test --ui`.
+Add `--ui` for Playwright's viewer: `cd e2e && npx playwright test --ui`.
 
 ## Layout
 
@@ -111,6 +116,7 @@ Then `make test-e2e` from the repo root. Add `--ui` for Playwright's viewer:
 - `shared/`: code used by both the server and the browser.
 - `desktop/`: the Electron app, which runs the server inside itself.
 - `docs/`: algorithm notes.
+- `e2e/`: browser tests (Playwright) for the room page.
 
 ## Storage
 

@@ -110,3 +110,111 @@ export function rectHitsBox(x: number, y: number, w: number, h: number, boxes: B
   }
   return false;
 }
+
+// True if the middle of a w by h picture at (x, y) is inside a box. This is what "the pet is
+// in a box" means. A middle exactly on a box's edge is not inside, so a pet moved to the edge
+// is not moved again.
+//
+// The middle is used, not the whole picture, because a pet walking a route stands on a 20 px
+// square but is 64 px wide. Next to a box, its picture can overlap the box a little while
+// its square is free.
+export function centerInBox(x: number, y: number, w: number, h: number, boxes: Box[]): boolean {
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  for (const box of boxes) {
+    if (cx > box.x && cx < box.x + box.w && cy > box.y && cy < box.y + box.h) return true;
+  }
+  return false;
+}
+
+// A tiny step past a box edge, so a spot placed against an edge is not inside the box
+// because of a rounding error.
+const EDGE_GAP = 0.01;
+
+// The closest spot to (x, y), measured in a straight line, where a w by h picture is on the
+// stage and passes the check. Returns null if no spot passes.
+//
+// Why only these spots are tried: the closest clear spot is either where the picture already
+// is, or it is pushed against something, a box edge or a stage edge, on one or both sides.
+// So each side only needs to try its own spot, each stage edge, and the spots that just
+// clear each box edge.
+function nearestWhere(
+  x: number, y: number, w: number, h: number, boxes: Box[], stageW: number, stageH: number,
+  fits: (px: number, py: number) => boolean
+): { x: number; y: number } | null {
+  const maxX = Math.max(0, stageW - w);
+  const maxY = Math.max(0, stageH - h);
+  const xs = [x, 0, maxX];
+  const ys = [y, 0, maxY];
+  for (const box of boxes) {
+    // Picture fully left, fully right, or with its middle just past the left or right edge.
+    xs.push(box.x - w - EDGE_GAP, box.x + box.w + EDGE_GAP, box.x - w / 2 - EDGE_GAP, box.x + box.w - w / 2 + EDGE_GAP);
+    ys.push(box.y - h - EDGE_GAP, box.y + box.h + EDGE_GAP, box.y - h / 2 - EDGE_GAP, box.y + box.h - h / 2 + EDGE_GAP);
+  }
+  let best: { x: number; y: number } | null = null;
+  let bestDist = Infinity;
+  for (const tryX of xs) {
+    const px = Math.min(Math.max(tryX, 0), maxX);
+    for (const tryY of ys) {
+      const py = Math.min(Math.max(tryY, 0), maxY);
+      const dist = Math.hypot(px - x, py - y);
+      if (dist >= bestDist) continue;
+      if (!fits(px, py)) continue;
+      best = { x: px, y: py };
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+// Where to put a pet that is in a box: the closest spot on the stage where no part of the
+// picture is within `gap` pixels of a box. Failing that, the closest spot where the picture
+// at least doesn't touch a box, and failing that, where its middle is clear. Returns null if
+// even that is impossible (boxes cover the whole stage).
+export function nearestClearSpot(
+  x: number, y: number, w: number, h: number, boxes: Box[], stageW: number, stageH: number, gap?: number
+): { x: number; y: number } | null {
+  const room = gap && gap > 0 ? gap : 0;
+  if (room > 0) {
+    const padded = boxes.map(function (box) {
+      return { x: box.x - room, y: box.y - room, w: box.w + room * 2, h: box.h + room * 2 };
+    });
+    const spaced = nearestWhere(x, y, w, h, padded, stageW, stageH, function (px, py) {
+      return !rectHitsBox(px, py, w, h, padded);
+    });
+    if (spaced) return spaced;
+  }
+  const whole = nearestWhere(x, y, w, h, boxes, stageW, stageH, function (px, py) {
+    return !rectHitsBox(px, py, w, h, boxes);
+  });
+  if (whole) return whole;
+  return nearestWhere(x, y, w, h, boxes, stageW, stageH, function (px, py) {
+    return !centerInBox(px, py, w, h, boxes);
+  });
+}
+
+// The boxes a w by h rectangle at (x, y) overlaps.
+export function boxesHit(x: number, y: number, w: number, h: number, boxes: Box[]): Box[] {
+  return boxes.filter(function (box) { return rectHitsBox(x, y, w, h, [box]); });
+}
+
+// The direction (an angle in radians, 0 is right, down is positive) pointing straight away
+// from these boxes, seen from the point (cx, cy) outside them: from the closest point of each
+// box toward (cx, cy), added together. Null if the point is on or inside a box, or if the
+// directions cancel out.
+export function awayFromBoxes(cx: number, cy: number, boxes: Box[]): number | null {
+  let ax = 0;
+  let ay = 0;
+  for (const box of boxes) {
+    const nx = Math.min(Math.max(cx, box.x), box.x + box.w);
+    const ny = Math.min(Math.max(cy, box.y), box.y + box.h);
+    const dx = cx - nx;
+    const dy = cy - ny;
+    const d = Math.hypot(dx, dy);
+    if (d === 0) return null;
+    ax += dx / d;
+    ay += dy / d;
+  }
+  if (Math.abs(ax) < 1e-9 && Math.abs(ay) < 1e-9) return null;
+  return Math.atan2(ay, ax);
+}
